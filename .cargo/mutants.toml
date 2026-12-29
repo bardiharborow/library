@@ -1,0 +1,31 @@
+# Settings for cargo-mutants. See "Mutation testing" in README.md.
+
+# Skips debug info, for faster and smaller builds. Defined in Cargo.toml.
+profile = "mutants"
+
+# Each mutant is tested in a copy of this directory. Copy ignored files too, because the tests
+# can read DATABASE_URL from `.env`. `target` is still left out.
+gitignore = false
+
+# Starts the server, which the tests don't do.
+exclude_globs = ["src/main.rs"]
+
+# Matched against the lines printed by `cargo mutants --list`.
+exclude_re = [
+    # Installs the process's only log subscriber, so tests can't call it freely.
+    'src/telemetry\.rs.* init\b',
+    # Runs forever, and does something once a day.
+    '\breport_expiry\b',
+    # Only logs.
+    'ErrorSink<PoolError> for LogErrors',
+    # Does nothing once the test database is up to date.
+    '\bmigrate\b',
+    # One only affects logging. The other waits for a lock that it already has, until it times out.
+    'delete ! in migrate_from\b',
+    # Makes no difference, because setting the timeout to its current value does nothing.
+    'replace < with <= in Deadline::',
+    # Run forever. The tests call what they repeat.
+    'src/jobs\.rs.* (work|keep_house|keep_lease)\b',
+    # Only logs a warning, which isn't reported.
+    'delete match arm Self::BodyTimeout in .*into_response',
+]

@@ -1,0 +1,221 @@
+//! A member's own loans, holds and app passwords.
+
+use askama::Template;
+use axum::{
+    Extension, Router,
+    extract::State,
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use diesel::prelude::*;
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use serde::Deserialize;
+use time::Date;
+
+use super::pages;
+use crate::{
+    AppError, AppState, Config,
+    auth::{self, User},
+    catalogue::record::clean,
+    circulation,
+    db::Deadline,
+    extract::{Form, Path},
+    schema::{app_passwords, holds, instances, items, loans, works},
+};
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/account", get(account))
+        .route("/account/app-passwords", post(add_password))
+        .route("/account/app-passwords/{id}/delete", post(delete_password))
+        .route("/loans/{id}/renew", post(renew))
+        .route("/instances/{id}/hold", post(place_hold))
+        .route("/holds/{id}/cancel", post(cancel_hold))
+}
+
+#[derive(Template)]
+#[template(path = "account.html")]
+struct AccountPage {
+    user: Option<User>,
+    loans: Vec<Loan>,
+    holds: Vec<Hold>,
+    passwords: Vec<(i64, String)>,
+    /// Only shown once, right after it was made
+    new_password: String,
+    opds_url: String,
+}
+
+struct Loan {
+    id: i64,
+    work_id: i64,
+    title: String,
+    due: Date,
+    late: bool,
+    renewable: bool,
+}
+
+struct Hold {
+    id: i64,
+    work_id: i64,
+    title: String,
+    pickup_by: Option<Date>,
+}
+
+async fn page(
+    conn: &mut AsyncPgConnection,
+    config: &Config,
+    user: User,
+    new_password: String,
+) -> Result<Response, AppError> {
+    let today = circulation::today();
+    let on_loan: Vec<(i64, i64, String, Date, i32)> = loans::table
+        .inner_join(items::table.inner_join(instances::table.inner_join(works::table)))
+        .filter(loans::user_id.eq(user.id))
+        .filter(loans::returned_on.is_null())
+        .order((loans::due_on, loans::id))
+        .select((
+            loans::id,
+            works::id,
+            works::title,
+            loans::due_on,
+            loans::renewals,
+        ))
+        .load(conn)
+        .await?;
+    let waiting: Vec<(i64, i64, String, Option<Date>)> = holds::table
+        .inner_join(instances::table.inner_join(works::table))
+        .filter(holds::user_id.eq(user.id))
+        .order(holds::id)
+        .select((holds::id, works::id, works::title, holds::pickup_by))
+        .load(conn)
+        .await?;
+    let passwords = app_passwords::table
+        .filter(app_passwords::user_id.eq(user.id))
+        .order(app_passwords::id)
+        .select((app_passwords::id, app_passwords::label))
+        .load(conn)
+        .await?;
+    pages::render(&AccountPage {
+        user: Some(user),
+        loans: on_loan
+            .into_iter()
+            .map(|(id, work_id, title, due, renewals)| Loan {
+                id,
+                work_id,
+                title,
+                due,
+                late: due < today,
+                renewable: renewals < config.max_renewals.into(),
+            })
+            .collect(),
+        holds: waiting
+            .into_iter()
+            .map(|(id, work_id, title, pickup_by)| Hold {
+                id,
+                work_id,
+                title,
+                pickup_by,
+            })
+            .collect(),
+        passwords,
+        new_password,
+        opds_url: format!("{}opds", config.public_url),
+    })
+}
+
+async fn account(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    user: User,
+) -> Result<Response, AppError> {
+    let mut conn = deadline.connection(&state).await?;
+    page(&mut conn, &state.config, user, String::new()).await
+}
+
+#[derive(Deserialize)]
+struct NewPassword {
+    label: String,
+}
+
+async fn add_password(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    user: User,
+    Form(form): Form<NewPassword>,
+) -> Result<Response, AppError> {
+    let label = clean(&form.label, false);
+    if label.is_empty() {
+        return Err(AppError::Validation(
+            "Enter the app’s name, so that you can recognise it later.".to_owned(),
+        ));
+    }
+    let password = auth::new_token();
+    let mut conn = deadline.connection(&state).await?;
+    diesel::insert_into(app_passwords::table)
+        .values((
+            app_passwords::token_hash.eq(auth::hash(&password)),
+            app_passwords::user_id.eq(user.id),
+            app_passwords::label.eq(label),
+        ))
+        .execute(&mut conn)
+        .await?;
+    page(&mut conn, &state.config, user, password).await
+}
+
+async fn delete_password(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Result<Response, AppError> {
+    let mut conn = deadline.connection(&state).await?;
+    let own = app_passwords::table
+        .find(id)
+        .filter(app_passwords::user_id.eq(user.id));
+    if diesel::delete(own).execute(&mut conn).await? == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(Redirect::to("/account").into_response())
+}
+
+async fn renew(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Result<Response, AppError> {
+    let mut conn = deadline.connection(&state).await?;
+    conn.transaction(async |conn| {
+        circulation::renew(conn, &state.config, id, user.id, circulation::today()).await
+    })
+    .await?;
+    Ok(Redirect::to("/account").into_response())
+}
+
+async fn place_hold(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Result<Response, AppError> {
+    let mut conn = deadline.connection(&state).await?;
+    conn.transaction(async |conn| {
+        circulation::place_hold(conn, &state.config, id, user.id, circulation::today()).await
+    })
+    .await?;
+    Ok(Redirect::to("/account").into_response())
+}
+
+async fn cancel_hold(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    user: User,
+    Path(id): Path<i64>,
+) -> Result<Response, AppError> {
+    let mut conn = deadline.connection(&state).await?;
+    conn.transaction(async |conn| {
+        circulation::cancel_hold(conn, &state.config, id, user.id, circulation::today()).await
+    })
+    .await?;
+    Ok(Redirect::to("/account").into_response())
+}

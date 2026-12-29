@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{% if errors > 0 %}Error: {% endif %}{{ heading }}{% endblock %}
+{% block main %}
+<h1>{{ heading }}</h1>
+{% if errors > 0 %}
+<div class="error" role="alert"><p>Nothing was saved yet. Correct these fields first:</p>
+<ul>{% for (_, inputs) in groups %}{% for i in inputs %}{% if !i.error.is_empty() %}<li><a href="#{{ i.field.key() }}">{{ i.field.label() }}</a></li>{% endif %}{% endfor %}{% endfor %}</ul></div>
+{% endif %}
+<form method="post" action="{{ action }}">
+  {% for (legend, inputs) in groups %}
+  <fieldset>
+    <legend>{{ legend }}</legend>
+    {% for i in inputs %}
+    {% let key = i.field.key() %}
+    <div class="field">
+      <label for="{{ key }}">{{ i.field.label() }}</label>
+      {% if !i.field.hint().is_empty() %}<p class="hint" id="{{ key }}-hint">{{ i.field.hint() }}</p>{% endif %}
+      {% if !i.error.is_empty() %}<p class="error" id="{{ key }}-error">{{ i.error }}</p>{% endif %}
+      {% if !i.carriers.is_empty() %}
+      <select id="{{ key }}" name="{{ key }}">
+        <option value="">Unknown</option>
+        {% for (code, label) in i.carriers %}<option value="{{ code }}" {% if *code == i.value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+      {% else if i.field.multiline() %}
+      <textarea id="{{ key }}" name="{{ key }}" rows="4" {% if !i.error.is_empty() %}aria-invalid="true"{% endif %} aria-describedby="{{ key }}-hint {{ key }}-error">
+{{ i.value }}</textarea>
+      {% else %}
+      <input id="{{ key }}" name="{{ key }}" value="{{ i.value }}" autocomplete="off" {% if key == "title" %}required{% endif %} {% if !i.error.is_empty() %}aria-invalid="true"{% endif %} aria-describedby="{{ key }}-hint {{ key }}-error">
+      {% endif %}
+      {% if !i.source.is_empty() %}<p class="hint">From: {{ i.source }}</p>{% endif %}
+    </div>
+    {% endfor %}
+  </fieldset>
+  {% endfor %}
+  <button>Save</button>
+</form>
+{% if let Some(id) = instance_id %}
+<details>
+  <summary>Delete this edition</summary>
+  <p>This can’t be undone. If it is the work’s only edition, the work is deleted too. Files stay in the bucket.</p>
+  <form method="post" action="/instances/{{ id }}/delete"><button class="danger">Delete</button></form>
+</details>
+{% endif %}
+{% endblock %}

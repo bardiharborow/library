@@ -1,0 +1,4 @@
+[print_schema]
+file = "src/schema.rs"
+# Has a column type that Diesel doesn't know.
+filter = { except_tables = ["work_search"] }

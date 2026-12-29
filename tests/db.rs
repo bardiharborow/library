@@ -1,0 +1,171 @@
+mod common;
+
+use std::{num::NonZeroU32, time::Duration};
+
+use diesel::{dsl::sql, select, sql_query, sql_types::BigInt};
+use diesel_async::{
+    AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection,
+    async_connection_wrapper::AsyncConnectionWrapper,
+};
+use diesel_migrations::{RustMigration, RustMigrationSource};
+use tokio::time::timeout;
+
+use common::{test_config, test_pool};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_are_still_rolled_back_after_an_sql_error() {
+    let pool = test_pool(&test_config());
+    let mut conn = pool.get().await.unwrap();
+    assert!(sql_query("SELECT 1/0").execute(&mut conn).await.is_err());
+    drop(conn);
+
+    // Outside a transaction, each query would get its own ID.
+    let mut conn = pool.get().await.unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let id = select(sql::<BigInt>("txid_current()"));
+        ids.push(id.get_result::<i64>(&mut conn).await.unwrap());
+    }
+    assert_eq!(ids[0], ids[1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_queries_are_stopped_by_the_database() {
+    let mut config = test_config();
+    config.statement_timeout = Duration::from_millis(200);
+    let pool = test_pool(&config);
+    let mut conn = pool.get().await.unwrap();
+    let error = sql_query("SELECT pg_sleep(10)")
+        .execute(&mut conn)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("statement timeout"), "{error}");
+    assert!(matches!(
+        app::AppError::from(error),
+        app::AppError::QueryCanceled(_)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pool_opens_no_more_connections_than_configured() {
+    let mut config = test_config();
+    config.database_pool_size = const { NonZeroU32::new(2).unwrap() };
+    let pool = test_pool(&config);
+    let _first = pool.get().await.unwrap();
+    let _second = pool.get().await.unwrap();
+
+    // Long enough to open a third, if that were allowed.
+    let third = timeout(Duration::from_millis(500), pool.get()).await;
+    assert!(third.is_err());
+    assert_eq!(pool.state().connections, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_the_test_pool_rolls_back_inserted_rows() {
+    use app::schema::agents;
+    use diesel::{ExpressionMethods, OptionalExtension, QueryDsl};
+    let config = test_config();
+    app::db::migrate(&config).await.unwrap();
+    let pool = test_pool(&config);
+    let mut conn = pool.get().await.unwrap();
+    let tx = select(sql::<BigInt>("txid_current()"))
+        .get_result::<i64>(&mut conn)
+        .await
+        .unwrap();
+    let id = diesel::insert_into(agents::table)
+        .values((
+            agents::kind.eq("person"),
+            agents::name.eq(format!("rollback test {tx}")),
+        ))
+        .returning(agents::id)
+        .get_result::<i64>(&mut conn)
+        .await
+        .unwrap();
+    drop(conn);
+    drop(pool);
+    let observer = app::db::pool(&config);
+    let mut other = observer.get().await.unwrap();
+    // An in-progress transaction would also hide its rows from the observer.
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let status = select(
+                sql::<diesel::sql_types::Text>("txid_status(")
+                    .bind::<BigInt, _>(tx)
+                    .sql(")"),
+            )
+            .get_result::<String>(&mut other)
+            .await
+            .unwrap();
+            if status != "in progress" {
+                assert_eq!(status, "aborted");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let row = agents::table
+        .find(id)
+        .select(agents::id)
+        .first::<i64>(&mut other)
+        .await
+        .optional()
+        .unwrap();
+    assert_eq!(row, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_lock_wait_is_bounded() {
+    let mut config = test_config();
+    config.migration_wait_timeout = Duration::from_millis(200);
+    let pool = test_pool(&config);
+    let mut conn = pool.get().await.unwrap();
+    conn.batch_execute("SELECT pg_advisory_xact_lock(7236401)")
+        .await
+        .unwrap();
+    let error = timeout(Duration::from_secs(3), app::db::migrate(&config))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("migration advisory lock"),
+        "{error}"
+    );
+}
+
+/// Runs a migration that fails with the limits it ran under, so it leaves nothing behind.
+async fn limits_during_migration(in_transaction: bool) -> String {
+    use diesel::connection::SimpleConnection;
+
+    let mut migration = RustMigration::new(|conn: &mut AsyncConnectionWrapper<_>| {
+        SimpleConnection::batch_execute(
+            conn,
+            "DO $$ BEGIN RAISE EXCEPTION 'lock %, statement %',
+             current_setting('lock_timeout'), current_setting('statement_timeout'); END $$",
+        )
+    });
+    if !in_transaction {
+        migration = migration.without_transaction();
+    }
+    let mut source = RustMigrationSource::<AsyncConnectionWrapper<AsyncPgConnection>>::new();
+    source
+        .add_migration("test-limits", "limits", migration)
+        .unwrap();
+
+    let mut config = test_config();
+    config.migration_lock_timeout = Duration::from_secs(7);
+    config.migration_statement_timeout = Duration::from_secs(8);
+    let error = app::db::migrate_from(&config, source).await.unwrap_err();
+    error.to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_migrations_in_a_transaction_are_limited() {
+    let error = limits_during_migration(true).await;
+    assert!(error.contains("lock 7s, statement 8s"), "{error}");
+
+    // Stopping one of these could leave an invalid index.
+    let error = limits_during_migration(false).await;
+    assert!(error.contains("lock 0, statement 0"), "{error}");
+}

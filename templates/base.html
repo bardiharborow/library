@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+{% block head %}{% endblock %}
+<title>{% block title %}{% endblock %} – Library</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <a class="home" href="/">Library</a>
+  {% if let Some(user) = user %}
+  <nav aria-label="Main">
+    <ul>
+      {% if user.librarian %}
+      <li><a href="/desk">Desk</a></li>
+      <li><a href="/lookup">Add</a></li>
+      <li><a href="/files">Files</a></li>
+      {% endif %}
+      <li><a href="/account">{{ user.name }}</a></li>
+    </ul>
+  </nav>
+  <form method="post" action="/auth/logout"><button class="quiet">Sign out</button></form>
+  {% endif %}
+</header>
+<main id="main">
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

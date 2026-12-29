@@ -1,0 +1,27 @@
+# A sign-in provider for local development, started by compose.yaml. Never use it in production.
+issuer: http://localhost:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+staticClients:
+  - id: library
+    name: Library
+    secret: library-secret
+    redirectURIs: [http://localhost:3000/auth/callback]
+enablePasswordDB: true
+# The password of both is "password".
+staticPasswords:
+  - email: librarian@example.com
+    hash: "$2y$10$dCL1Q.WMeSjIiwzFOi5WGOszj0yWAChY0maj91llrS1a0qop4N1ku"
+    username: librarian
+    name: Libby Librarian
+    userID: "1"
+    groups: [librarian]
+  - email: member@example.com
+    hash: "$2y$10$dCL1Q.WMeSjIiwzFOi5WGOszj0yWAChY0maj91llrS1a0qop4N1ku"
+    username: member
+    name: Max Member
+    userID: "2"

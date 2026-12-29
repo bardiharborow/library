@@ -1,0 +1,9 @@
+apiVersion: v2
+# Resources are named after the release, so renaming the app doesn't touch the chart.
+name: app
+description: A self-hosted library catalogue
+type: application
+# CI replaces the last number with its run number, and sets `appVersion` to the image's tag.
+version: 0.1.0
+# For the `sleep` action in `preStop`.
+kubeVersion: ">=1.30.0-0"

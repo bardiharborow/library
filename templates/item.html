@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }}{% endblock %}
+{% block main %}
+<h1>{{ heading }}</h1>
+<p>{{ title }}</p>
+<form method="post" action="{{ action }}">
+  <div class="field"><label for="barcode">Barcode</label><input id="barcode" name="barcode" value="{{ barcode }}" required autocomplete="off"></div>
+  <div class="field"><label for="call_number">Call number</label><input id="call_number" name="call_number" value="{{ call_number }}" autocomplete="off"></div>
+  <div class="field"><label for="location">Location</label><input id="location" name="location" value="{{ location }}" autocomplete="off"></div>
+  <div class="field"><label for="status">Status</label>
+    <select id="status" name="status">{% for (code, label) in statuses %}<option value="{{ code }}" {% if *code == status %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+  <button>Save</button>
+</form>
+{% endblock %}

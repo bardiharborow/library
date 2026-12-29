@@ -1,0 +1,23 @@
+pub mod auth;
+pub mod catalogue;
+pub mod circulation;
+pub mod config;
+pub mod db;
+pub mod error;
+pub mod extract;
+pub mod files;
+pub mod jobs;
+pub mod oidc;
+pub mod reporting;
+pub mod routes;
+pub mod schema;
+pub mod security;
+pub mod security_txt;
+pub mod sources;
+pub mod state;
+pub mod telemetry;
+
+pub use config::Config;
+pub use error::AppError;
+pub use routes::router;
+pub use state::AppState;

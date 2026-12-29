@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Choose what to keep{% endblock %}
+{% block main %}
+<h1>Choose what to keep</h1>
+{% for (source, error) in errors %}<p class="error">{{ source }} couldn’t be reached: {{ error }}</p>{% endfor %}
+{% if found == 0 %}
+<p>No catalogue knows this one.</p>
+<p class="actions"><a href="/lookup">Look up something else</a>{% if adding %} <a href="/instances/new">Enter it by hand</a>{% endif %}</p>
+{% else %}
+<form method="post" action="/jobs/{{ job_id }}/apply">
+  {% for choice in choices %}
+  <fieldset class="choice">
+    <legend>{{ choice.field.label() }}</legend>
+    {% for o in choice.options %}
+    <label><input type="radio" name="{{ choice.field.key() }}" value="{{ o.value }}" {% if o.checked %}checked{% endif %}>
+      <span>{% for line in o.text.lines() %}{{ line }}<br>{% endfor %}<small>{{ o.sources }}</small></span></label>
+    {% endfor %}
+  </fieldset>
+  {% endfor %}
+  <button>{% if adding %}Add to the library{% else %}Save{% endif %}</button>
+</form>
+{% endif %}
+{% endblock %}

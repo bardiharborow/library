@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{% if !error.is_empty() %}Error: {% endif %}Look up{% endblock %}
+{% block main %}
+<h1>{% if instance.is_some() %}Look up{% else if work.is_some() %}Look up another edition{% else %}Add to the library{% endif %}</h1>
+{% if !title.is_empty() %}<p>{{ title }}</p>{% endif %}
+<p>This asks the Library of Congress and Open Library. You choose what to keep.</p>
+<form method="post" action="/lookup{% if let Some(id) = instance %}?instance={{ id }}{% else if let Some(id) = work %}?work={{ id }}{% endif %}">
+  <div class="field">
+    <label for="by">Search by</label>
+    <select id="by" name="by">
+      <option value="isbn" {% if by == "isbn" %}selected{% endif %}>ISBN</option>
+      <option value="lccn" {% if by == "lccn" %}selected{% endif %}>Library of Congress control number</option>
+      <option value="title" {% if by == "title" %}selected{% endif %}>Title</option>
+    </select>
+  </div>
+  <div class="field">
+    <label for="value">Number or title</label>
+    {% if !error.is_empty() %}<p class="error" id="value-error" role="alert">{{ error }}</p>{% endif %}
+    <input id="value" name="value" value="{{ value }}" required autocomplete="off" {% if !error.is_empty() %}aria-invalid="true" aria-describedby="value-error"{% endif %}>
+  </div>
+  <button>Look up</button>
+</form>
+{% if instance.is_none() && work.is_none() %}
+<p class="actions"><a href="/instances/new">Enter it by hand</a> <a href="/import">Import MARCXML</a></p>
+{% endif %}
+{% endblock %}

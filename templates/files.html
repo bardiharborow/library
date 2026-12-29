@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Files{% endblock %}
+{% block main %}
+<h1>Files without a match</h1>
+{% if !enabled %}<p>No bucket is set up. Set <code>S3_BUCKET</code> to add digital files.</p>{% else %}
+<form method="post" action="/files/scan"><button>Scan the bucket</button></form>
+{% if files.is_empty() %}<p>Every file that was found is in the catalogue or ignored.</p>{% endif %}
+{% for f in files %}
+<article aria-labelledby="file-{{ f.id }}">
+  <h2 id="file-{{ f.id }}"><a href="/files/{{ f.id }}">{{ f.key }}</a></h2>
+  <p>{{ f.size }}{% if !f.title.is_empty() %}. Inside: {{ f.title }}{% if !f.contributors.is_empty() %}, by {{ f.contributors }}{% endif %}{% endif %}</p>
+  <div class="actions">
+    {% if !f.title.is_empty() %}<form method="post" action="/files/{{ f.id }}/create"><button>Add as a new work</button></form>{% endif %}
+    <form method="post" action="/files/{{ f.id }}/attach" class="inline"><label for="instance-{{ f.id }}">Edition number</label><input id="instance-{{ f.id }}" name="instance" inputmode="numeric" required autocomplete="off"><button>Attach</button></form>
+    <form method="post" action="/files/{{ f.id }}/ignore"><button class="quiet">Ignore</button></form>
+  </div>
+</article>
+{% endfor %}
+{% endif %}
+{% endblock %}

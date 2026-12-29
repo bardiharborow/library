@@ -1,0 +1,35 @@
+# Postgres, a sign-in provider and an S3-compatible bucket for local development.
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: app
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [db:/var/lib/postgresql]
+    healthcheck:
+      # Over TCP, because the image's temporary setup server only listens on a socket.
+      test: pg_isready -h 127.0.0.1 -U postgres
+      interval: 2s
+      retries: 15
+
+  # Its users are in dev/dex.yaml.
+  oidc:
+    image: dexidp/dex:v2.46.1
+    command: dex serve /etc/dex/dev.yaml
+    ports: ["127.0.0.1:5556:5556"]
+    volumes: ["./dev/dex.yaml:/etc/dex/dev.yaml:ro"]
+
+  s3:
+    image: chrislusf/seaweedfs:4.59
+    command: mini -dir=/data
+    environment:
+      AWS_ACCESS_KEY_ID: library
+      AWS_SECRET_ACCESS_KEY: library-secret
+      S3_BUCKET: books
+    ports: ["127.0.0.1:8333:8333"]
+    volumes: [s3:/data]
+
+volumes:
+  db:
+  s3:

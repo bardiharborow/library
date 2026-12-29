@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Includes the base of a pull request, to find what it changes.
+          fetch-depth: 2
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: helm lint --strict chart --set image.repository=app,image.tag=ci,existingSecret=app,httpRoute.enabled=true,'httpRoute.parentRefs[0].name=gateway','httpRoute.hostnames[0]=example.com'
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - uses: taiki-e/install-action@v2
+        if: github.event_name == 'pull_request'
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Check that tests cover the changed code
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff HEAD^1 > "$RUNNER_TEMP/pr.diff"
+          cargo mutants --in-diff "$RUNNER_TEMP/pr.diff"
+
+  publish:
+    if: github.event_name == 'push'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,format=long
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      # Runs can finish out of order or be repeated, which mustn't move `latest` back.
+      - name: Tag the image as latest
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          head="$(git ls-remote origin "$GITHUB_REF")"
+          if [ "${head%%[[:space:]]*}" = "$GITHUB_SHA" ]; then
+            docker buildx imagetools create --tag "$repository:latest" "$repository:sha-$GITHUB_SHA"
+          fi
+      - name: Publish the Helm chart
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version="$(yq .version chart/Chart.yaml)"
+          version="${version%.*}.$GITHUB_RUN_NUMBER"
+          # Makes the chart install the image built above by default.
+          image="$repository" yq -i '.image.repository = strenv(image)' chart/values.yaml
+          helm package chart --version "$version" --app-version "sha-$GITHUB_SHA" --destination "$RUNNER_TEMP"
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+          helm push "$RUNNER_TEMP/app-$version.tgz" "oci://$repository"

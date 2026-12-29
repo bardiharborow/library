@@ -1,0 +1,324 @@
+//! Tests of digital files, and of the catalogue for e-reader apps.
+
+mod common;
+
+use std::{io::Write, sync::Arc};
+
+use app::{AppState, files::Files, jobs, router, schema::digital_files};
+use axum::http::{Request, StatusCode, header};
+use base64::{Engine, prelude::BASE64_STANDARD};
+use diesel::prelude::*;
+use diesel_async::RunQueryDsl;
+use object_store::{ObjectStoreExt, aws::AmazonS3Builder, memory::InMemory, path::Path};
+use serde_json::Value;
+use zip::write::SimpleFileOptions;
+
+use common::{Client, Page, send, sign_in, test_config, test_state};
+
+fn epub(title: &str, isbn: &str) -> Vec<u8> {
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default();
+    for (name, content) in [
+        (
+            "META-INF/container.xml",
+            r#"<container><rootfiles><rootfile full-path="a/b.opf"/></rootfiles></container>"#
+                .to_owned(),
+        ),
+        ("chapter.html", "words ".repeat(100_000)),
+        (
+            "a/b.opf",
+            format!(
+                "<package><metadata><title>{title}</title><creator>Austen, Jane</creator>\
+                 <identifier>urn:isbn:{isbn}</identifier><language>en</language>\
+                 </metadata></package>"
+            ),
+        ),
+    ] {
+        archive.start_file(name, options).unwrap();
+        archive.write_all(content.as_bytes()).unwrap();
+    }
+    archive.finish().unwrap().into_inner()
+}
+
+/// An app with a bucket in memory. Links are signed for S3, which needs no network.
+async fn with_bucket() -> (AppState, Arc<InMemory>) {
+    let mut state = test_state(test_config()).await;
+    let store = Arc::new(InMemory::new());
+    let signer = AmazonS3Builder::new()
+        .with_bucket_name("books")
+        .with_region("eu-west-1")
+        .with_access_key_id("id")
+        .with_secret_access_key("key")
+        .build()
+        .unwrap();
+    state.files = Some(Files {
+        store: Arc::<InMemory>::clone(&store),
+        signer: Arc::new(signer),
+        prefix: Path::from("library"),
+    });
+    (state, store)
+}
+
+async fn put(store: &InMemory, key: &str, content: Vec<u8>) {
+    // Unlike `Path::from`, this keeps the key as it is, like a real bucket does.
+    let path = Path::parse(key).unwrap();
+    store.put(&path, content.into()).await.unwrap();
+}
+
+async fn scan(client: &Client, state: &AppState) -> Page {
+    let page = client.post("/files/scan", &[]).await;
+    assert!(jobs::run_next(state).await.unwrap());
+    client.get(page.location()).await
+}
+
+async fn file_id(state: &AppState, key: &str) -> i64 {
+    let mut conn = state.db.get().await.unwrap();
+    digital_files::table
+        .filter(digital_files::object_key.eq(key))
+        .select(digital_files::id)
+        .first(&mut conn)
+        .await
+        .unwrap()
+}
+
+async fn add_book(client: &Client, title: &str, isbn: &str) -> String {
+    let identifiers = format!("isbn {isbn}");
+    let form = [
+        ("title", title),
+        ("identifiers", identifiers.as_str()),
+        ("contributors", "Austen, Jane"),
+        ("language", "eng"),
+        ("published", "2003"),
+    ];
+    client
+        .post("/instances/new", &form)
+        .await
+        .location()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scans_follow_the_bucket() {
+    let (state, store) = with_bucket().await;
+    let client = sign_in(&state, "ada", true).await;
+    let work = add_book(&client, "Emma", "9780141439518").await;
+    put(&store, "library/emma.epub", epub("Emma!", "9780141439518")).await;
+    put(
+        &store,
+        "library/deep/other.EPUB",
+        epub("Persuasion", "9780804429573"),
+    )
+    .await;
+    put(&store, "library/scan.pdf", b"%PDF".to_vec()).await;
+    put(&store, "library/broken.epub", b"not a zip".to_vec()).await;
+    put(&store, "library/cover.jpg", vec![1]).await;
+    put(&store, "private/diary.pdf", vec![1]).await;
+
+    let page = scan(&client, &state).await;
+    page.assert_contains("Found 4 new, 0 changed and 0 missing files.");
+    page.assert_contains("<li>library/broken.epub</li>");
+    client.get(&work).await.assert_contains("EPUB, ");
+    let page = client.get("/files").await;
+    page.assert_contains("library/scan.pdf");
+    page.assert_contains("Inside: Persuasion, by Austen, Jane");
+    assert!(!page.body.contains("emma.epub"));
+    assert!(!page.body.contains("diary"));
+
+    let page = scan(&client, &state).await;
+    page.assert_contains("Found 0 new, 0 changed and 0 missing files.");
+
+    put(
+        &store,
+        "library/emma.epub",
+        epub("Emma, second", "9780141439518"),
+    )
+    .await;
+    store.delete(&Path::from("library/scan.pdf")).await.unwrap();
+    let page = scan(&client, &state).await;
+    page.assert_contains("Found 0 new, 1 changed and 1 missing files.");
+    client.get(&work).await.assert_contains("EPUB, ");
+    assert!(!client.get("/files").await.body.contains("scan.pdf"));
+
+    // A file that comes back is found again.
+    put(&store, "library/scan.pdf", b"%PDF".to_vec()).await;
+    let page = scan(&client, &state).await;
+    page.assert_contains("Found 0 new, 1 changed and 0 missing files.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn librarians_sort_out_unmatched_files() {
+    let (state, store) = with_bucket().await;
+    let client = sign_in(&state, "ada", true).await;
+    put(
+        &store,
+        "library/a.epub",
+        epub("Persuasion", "9780804429573"),
+    )
+    .await;
+    put(&store, "library/b.pdf", vec![1]).await;
+    put(&store, "library/c.pdf", vec![1]).await;
+    scan(&client, &state).await;
+    let (a, b, c) = (
+        file_id(&state, "library/a.epub").await,
+        file_id(&state, "library/b.pdf").await,
+        file_id(&state, "library/c.pdf").await,
+    );
+
+    let page = client.post(&format!("/files/{b}/create"), &[]).await;
+    assert_eq!(page.status, StatusCode::CONFLICT);
+    let work = client.post(&format!("/files/{a}/create"), &[]).await;
+    let work = work.location().to_owned();
+    let page = client.get(&work).await;
+    page.assert_contains("Persuasion</h1>");
+    page.assert_contains("online resource");
+    let again = client.post(&format!("/files/{a}/create"), &[]).await;
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
+
+    let (_, rest) = page.body.split_once("<dt>Number</dt><dd>").unwrap();
+    let number = rest.split('<').next().unwrap();
+    for wrong in ["0", "x"] {
+        let page = client
+            .post(&format!("/files/{b}/attach"), &[("instance", wrong)])
+            .await;
+        assert_eq!(page.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    client
+        .post(&format!("/files/{b}/attach"), &[("instance", number)])
+        .await;
+    client.get(&work).await.assert_contains("PDF, 1 kB");
+    client.post(&format!("/files/{c}/ignore"), &[]).await;
+    let page = client.get("/files").await;
+    page.assert_contains("in the catalogue or ignored");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_use_links_that_expire() {
+    let (state, store) = with_bucket().await;
+    let librarian = sign_in(&state, "ada", true).await;
+    let member = sign_in(&state, "bob", false).await;
+    add_book(&librarian, "Emma", "9780141439518").await;
+    put(&store, "library/Emma é.epub", epub("Emma", "9780141439518")).await;
+    put(&store, "library/secret.pdf", vec![1]).await;
+    scan(&librarian, &state).await;
+    let emma = file_id(&state, "library/Emma é.epub").await;
+    let secret = file_id(&state, "library/secret.pdf").await;
+
+    let page = member.get(&format!("/files/{emma}")).await;
+    let link: url::Url = page.location().parse().unwrap();
+    assert!(link.host_str().unwrap().contains("amazonaws.com"), "{link}");
+    let query: std::collections::HashMap<_, _> = link.query_pairs().into_owned().collect();
+    assert_eq!(query["X-Amz-Expires"], "300");
+    assert_eq!(
+        query["response-content-disposition"],
+        "attachment; filename*=UTF-8''Emma%20%C3%A9.epub"
+    );
+    assert!(query.contains_key("X-Amz-Signature"));
+
+    // Only librarians can open files that haven't been reviewed.
+    let page = member.get(&format!("/files/{secret}")).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
+    let page = librarian.get(&format!("/files/{secret}")).await;
+    assert_eq!(page.status, StatusCode::TEMPORARY_REDIRECT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bucket_is_optional() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    client
+        .get("/files")
+        .await
+        .assert_contains("No bucket is set up");
+    let page = client.post("/files/scan", &[]).await;
+    assert_eq!(page.status, StatusCode::CONFLICT);
+}
+
+async fn opds(state: &AppState, path: &str, password: &str) -> Page {
+    let credentials = BASE64_STANDARD.encode(format!("anyone:{password}"));
+    let request = Request::get(path)
+        .header(header::AUTHORIZATION, format!("Basic {credentials}"))
+        // Some apps are browsers underneath.
+        .header(header::ACCEPT, "text/html,*/*")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    Page::read(send(&router(state.clone()), request).await).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn apps_can_browse_and_download() {
+    let (state, store) = with_bucket().await;
+    let client = sign_in(&state, "ada", true).await;
+    add_book(&client, "Emma", "9780141439518").await;
+    add_book(&client, "Only on paper", "9780804429573").await;
+    put(&store, "library/emma.epub", epub("Emma", "9780141439518")).await;
+    scan(&client, &state).await;
+
+    let page = opds(&state, "/opds", "wrong").await;
+    assert_eq!(page.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        page.headers[header::CONTENT_TYPE],
+        "application/opds-authentication+json"
+    );
+    assert!(page.headers.contains_key(header::WWW_AUTHENTICATE));
+    let document: Value = serde_json::from_str(&page.body).unwrap();
+    assert_eq!(
+        document["authentication"][0]["type"],
+        "http://opds-spec.org/auth/basic"
+    );
+
+    let page = client
+        .post("/account/app-passwords", &[("label", "Phone")])
+        .await;
+    let (_, rest) = page.body.split_once("shown again.</p><p><code>").unwrap();
+    let password = rest.split('<').next().unwrap().to_owned();
+    let page = client.get("/account").await;
+    page.assert_contains("Phone");
+    assert!(!page.body.contains(&password));
+
+    let page = opds(&state, "/opds", &password).await;
+    assert_eq!(page.headers[header::CONTENT_TYPE], "application/opds+json");
+    let root: Value = serde_json::from_str(&page.body).unwrap();
+    assert_eq!(root["links"][0]["rel"], "self");
+    assert_eq!(
+        root["navigation"][0]["href"],
+        "http://library.test/opds/publications"
+    );
+
+    let page = opds(&state, "/opds/publications?query=austen", &password).await;
+    let feed: Value = serde_json::from_str(&page.body).unwrap();
+    assert_eq!(feed["metadata"]["numberOfItems"], 1);
+    let publication = &feed["publications"][0];
+    assert_eq!(
+        publication["metadata"],
+        serde_json::json!({
+            "@type": "http://schema.org/Book",
+            "title": "Emma",
+            "author": ["Austen, Jane"],
+            "identifier": "urn:isbn:9780141439518",
+            "language": "en",
+            "published": "2003",
+        })
+    );
+    let link = &publication["links"][0];
+    assert_eq!(link["rel"], "http://opds-spec.org/acquisition");
+    assert_eq!(link["type"], "application/epub+zip");
+    let path = link["href"].as_str().unwrap();
+    let path = path.strip_prefix("http://library.test").unwrap();
+    let page = opds(&state, path, &password).await;
+    assert_eq!(page.status, StatusCode::TEMPORARY_REDIRECT);
+
+    let page = opds(&state, "/opds/publications?query=nothing", &password).await;
+    let feed: Value = serde_json::from_str(&page.body).unwrap();
+    assert_eq!(feed["publications"], serde_json::json!([]));
+
+    // Nobody else can delete it. Its owner can, and then it stops working.
+    let page = client.get("/account").await;
+    let (_, rest) = page.body.split_once("/account/app-passwords/").unwrap();
+    let id = rest.split('/').next().unwrap();
+    let path = format!("/account/app-passwords/{id}/delete");
+    let other = sign_in(&state, "bob", false).await;
+    assert_eq!(other.post(&path, &[]).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(client.post(&path, &[]).await.location(), "/account");
+    let page = opds(&state, "/opds", &password).await;
+    assert_eq!(page.status, StatusCode::UNAUTHORIZED);
+}

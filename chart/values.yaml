@@ -1,0 +1,58 @@
+image:
+  # For example, ghcr.io/owner/repository. Required, but already set in the published chart.
+  repository: ""
+  # For example, sha-<commit>. The published chart defaults to the image from the same commit.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Names of existing registry credentials, for a private image. For example, [{name: ghcr}]
+imagePullSecrets: []
+
+# Required. The name of an existing Secret, whose keys become environment variables.
+# It must contain DATABASE_URL and OIDC_CLIENT_SECRET, and can contain others, such as SENTRY_DSN and
+# AWS_SECRET_ACCESS_KEY.
+existingSecret: ""
+
+# Other settings, listed in the README. PUBLIC_URL, OIDC_ISSUER_URL and OIDC_CLIENT_ID are required.
+# Leave HOST and PORT alone.
+env: {}
+  # PUBLIC_URL: https://library.example.com
+  # OIDC_ISSUER_URL: https://id.example.com
+  # OIDC_CLIENT_ID: library
+  # DATABASE_POOL_SIZE: 5
+  # SENTRY_ENVIRONMENT: staging
+
+# Each one opens up to DATABASE_POOL_SIZE connections to Postgres.
+replicas: 2
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+# A pod that isn't serving after this long is restarted. Must be longer than your slowest migrations,
+# because a restart interrupts them, and than waiting for another pod to run them.
+startupTimeoutSeconds: 3600
+# Keeps serving for this long after shutdown starts, while load balancers stop sending requests.
+preStopSleepSeconds: 5
+# Must be longer than preStopSleepSeconds plus SHUTDOWN_TIMEOUT_SECS. A migration that is still
+# running after this long is interrupted, so raise it if yours are slow.
+terminationGracePeriodSeconds: 20
+
+service:
+  type: ClusterIP
+  port: 80
+
+# Routes traffic from an existing Gateway, which is also where TLS is configured.
+# The cluster must have the Gateway API CRDs.
+httpRoute:
+  enabled: false
+  annotations: {}
+  # Required if enabled. The Gateways to attach to, which must allow routes from this namespace.
+  # Without a sectionName, this attaches to every matching listener, including any plain HTTP one.
+  # For example, [{name: my-gateway, namespace: gateways, sectionName: https}]
+  parentRefs: []
+  # Required if enabled. For example, [example.com]
+  hostnames: []

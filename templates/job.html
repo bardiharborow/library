@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block head %}{% if running %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block title %}{{ heading }}{% endblock %}
+{% block main %}
+<h1>{{ heading }}</h1>
+{% if running %}<p role="status">Working on it. This page updates by itself.</p>{% endif %}
+{% if !error.is_empty() %}<p class="error" role="alert">This failed: {{ error }}</p>{% endif %}
+{% if let Some(r) = import %}
+<p>Added {{ r.added.len() }}. Skipped {{ r.duplicates.len() }} already here{% if r.untitled > 0 %} and {{ r.untitled }} without a title{% endif %}.</p>
+{% if !r.duplicates.is_empty() %}<details><summary>Skipped records</summary><ul>{% for title in r.duplicates %}<li>{{ title }}</li>{% endfor %}</ul></details>{% endif %}
+<p><a href="/">See the newest additions</a></p>
+{% endif %}
+{% if let Some(r) = scan %}
+<p>Found {{ r.added }} new, {{ r.changed }} changed and {{ r.missing }} missing files.</p>
+{% if !r.unreadable.is_empty() %}<p>The metadata in these files couldn’t be read:</p><ul>{% for key in r.unreadable %}<li>{{ key }}</li>{% endfor %}</ul>{% endif %}
+<p><a href="/files">Review files without a match</a></p>
+{% endif %}
+{% endblock %}

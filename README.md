@@ -111,8 +111,13 @@ network: they use saved responses and stand-ins for the other services.
 The first migration creates the `unaccent` extension, which comes with Postgres. The user needs the
 `CREATE` privilege on the database.
 
-Database connections don't use TLS. If your Postgres requires it, set up a TLS connector in
-`src/db.rs`.
+Database connections use TLS if the server supports it. Add `?sslmode=require` to `DATABASE_URL` to
+refuse to connect without it, which you should do unless you trust the network, or
+`?sslmode=disable` to turn it off. Other modes, such as `verify-full`, aren't supported, but the
+server's certificate and host name are always checked, even without `sslmode`. The certificate must
+come from an authority that the system trusts. For a private one, set `SSL_CERT_FILE` to a PEM file
+of authorities. It replaces the system's list, including for sign-in and other HTTPS requests, so
+add the private authority to a copy of that list.
 
 Connect to Postgres directly, or through a pooler in session mode. Transaction mode, such as in
 PgBouncer, doesn't keep `SET statement_timeout` or the migration lock with the connection that
@@ -237,7 +242,7 @@ In development, these can also go in `.env`.
 
 | Variable | Default | |
 | --- | --- | --- |
-| `DATABASE_URL` | Required | For example, `postgres://user:password@host/database` |
+| `DATABASE_URL` | Required | For example, `postgres://user:password@host/database?sslmode=require` |
 | `PUBLIC_URL` | Required | Where browsers reach the app, such as `https://library.example.com`. Without a path |
 | `OIDC_ISSUER_URL` | Required | Exactly as the provider writes it |
 | `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Required | |
@@ -291,14 +296,14 @@ docker run --rm -p 3000:3000 --env-file library.env library
 Put at least the required settings in `library.env`, without quotes around values.
 
 After the checks pass on `main`, CI publishes the image to the GitHub Container Registry as
-`ghcr.io/<owner>/<repository>`, for `linux/amd64`. Images are tagged `latest` and
+`ghcr.io/<owner>/<repository>`, for `linux/arm64` only. Images are tagged `latest` and
 `sha-<commit>`, but `latest` only moves to a commit that is still the newest on `main`. Deploy the
 `sha-` tag to pin an exact version.
 
 ## Kubernetes
 
-The Helm chart in `chart/` runs the published image on Kubernetes 1.30 or later. It doesn't
-include Postgres. CI publishes the chart after the image, as
+The Helm chart in `chart/` runs the published image on Kubernetes 1.30 or later, on arm64 nodes. It
+doesn't include Postgres. CI publishes the chart after the image, as
 `oci://ghcr.io/<owner>/<repository>/app`. Each chart version installs the image built from the
 same commit. Put `DATABASE_URL`, `OIDC_CLIENT_SECRET`, and `SENTRY_DSN` and the bucket's credentials if
 you use them, in a Secret, and the other settings under `env` in a values file:

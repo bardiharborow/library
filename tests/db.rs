@@ -8,7 +8,11 @@ use diesel_async::{
     async_connection_wrapper::AsyncConnectionWrapper,
 };
 use diesel_migrations::{RustMigration, RustMigrationSource};
-use tokio::time::timeout;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    time::timeout,
+};
 
 use common::{test_config, test_pool};
 
@@ -168,4 +172,49 @@ async fn only_migrations_in_a_transaction_are_limited() {
     // Stopping one of these could leave an invalid index.
     let error = limits_during_migration(false).await;
     assert!(error.contains("lock 0, statement 0"), "{error}");
+}
+
+/// Migrates against a stand-in server that gives this answer when asked for TLS. Returns the
+/// error, and the first byte that the client sent next, if any.
+async fn connect_to_server_answering(answer: u8, query: &str) -> (String, Option<u8>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 8];
+        stream.read_exact(&mut request).await.unwrap();
+        // The code for SSLRequest, after the length.
+        assert_eq!(request[4..], 80_877_103_u32.to_be_bytes());
+        stream.write_all(&[answer]).await.unwrap();
+        stream.read_u8().await.ok()
+    };
+
+    let mut config = test_config();
+    config.database_url = format!("postgres://postgres@127.0.0.1:{port}/app{query}");
+    let (result, next) = timeout(Duration::from_secs(10), async {
+        tokio::join!(app::db::migrate(&config), server)
+    })
+    .await
+    .unwrap();
+    (format!("{:#}", result.unwrap_err()), next)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tls_is_used_if_the_server_supports_it() {
+    // The type of a TLS handshake record.
+    let (error, next) = connect_to_server_answering(b'S', "").await;
+    assert_eq!(next, Some(0x16), "{error}");
+    // Includes the cause.
+    assert!(error.contains("TLS handshake: "), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tls_can_be_required() {
+    let (error, next) = connect_to_server_answering(b'N', "?sslmode=require").await;
+    assert_eq!(next, None);
+    assert!(error.contains("server does not support TLS"), "{error}");
+
+    // Otherwise, it goes on without TLS. This is the start of a message's length.
+    let (_, next) = connect_to_server_answering(b'N', "").await;
+    assert_eq!(next, Some(0));
 }

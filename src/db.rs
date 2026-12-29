@@ -1,19 +1,20 @@
-use std::{error::Error, time::Duration};
+use std::{error::Error, sync::LazyLock, time::Duration};
 
 use ::bb8::{Builder, ErrorSink};
 use anyhow::{Context, anyhow};
 use diesel::{
-    ConnectionError, connection::SimpleConnection, dsl::sql, migration::MigrationSource, pg::Pg,
-    select, sql_types::Bool,
+    ConnectionError, ConnectionResult, connection::SimpleConnection, dsl::sql,
+    migration::MigrationSource, pg::Pg, select, sql_types::Bool,
 };
 use diesel_async::{
-    AsyncConnection, AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection,
+    AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection,
     async_connection_wrapper::AsyncConnectionWrapper,
     pooled_connection::{
         AsyncDieselConnectionManager, ManagerConfig, PoolError, RecyclingMethod, bb8,
     },
 };
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::Config;
 
@@ -23,6 +24,29 @@ pub type Connection = bb8::PooledConnection<'static, AsyncPgConnection>;
 pub type Manager = AsyncDieselConnectionManager<AsyncPgConnection>;
 
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
+
+/// Trusts the system's certificate authorities, or those in `SSL_CERT_FILE`. Loaded once, because
+/// it reads them from disk.
+static TLS: LazyLock<Result<MakeRustlsConnect, String>> =
+    LazyLock::new(|| match MakeRustlsConnect::with_native_certs() {
+        Ok((tls, errors)) => {
+            for error in errors {
+                tracing::warn!("failed to load a certificate authority: {error}");
+            }
+            Ok(tls)
+        }
+        Err(errors) => Err(format!("no certificate authorities found: {errors:?}")),
+    });
+
+/// Connects with TLS if the server supports it, unless `sslmode` in the URL says otherwise.
+async fn establish(url: &str) -> ConnectionResult<AsyncPgConnection> {
+    let tls = TLS.clone().map_err(ConnectionError::BadConnection)?;
+    let (client, connection) = tokio_postgres::connect(url, tls)
+        .await
+        // The error's own message leaves out the cause, such as an untrusted certificate.
+        .map_err(|e| ConnectionError::BadConnection(format!("{:#}", anyhow!(e))))?;
+    AsyncPgConnection::try_from_client_and_connection(client, connection).await
+}
 
 /// Creates a pool that connects on first use.
 pub fn pool(config: &Config) -> Pool {
@@ -54,7 +78,7 @@ pub fn manager(config: &Config) -> Manager {
     manager_config.custom_setup = Box::new(move |url| {
         let set_timeout = set_timeout.clone();
         Box::pin(async move {
-            let mut conn = AsyncPgConnection::establish(url).await?;
+            let mut conn = establish(url).await?;
             conn.batch_execute(&set_timeout)
                 .await
                 .map_err(ConnectionError::CouldntSetupConfiguration)?;
@@ -125,13 +149,10 @@ pub async fn migrate(config: &Config) -> anyhow::Result<()> {
 
 /// Like [`migrate`], for tests to use their own migrations.
 pub async fn migrate_from(config: &Config, source: impl MigrationSource<Pg>) -> anyhow::Result<()> {
-    let mut conn = tokio::time::timeout(
-        config.pool_timeout,
-        AsyncPgConnection::establish(&config.database_url),
-    )
-    .await
-    .context("timed out connecting for migrations")?
-    .context("failed to connect to the database")?;
+    let mut conn = tokio::time::timeout(config.pool_timeout, establish(&config.database_url))
+        .await
+        .context("timed out connecting for migrations")?
+        .context("failed to connect to the database")?;
 
     // Stops several instances from migrating at once. The number is arbitrary, and the lock
     // is released when this connection closes. Polls, because a blocked `pg_advisory_lock`

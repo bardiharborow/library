@@ -115,9 +115,11 @@ Database connections use TLS if the server supports it. Add `?sslmode=require` t
 refuse to connect without it, which you should do unless you trust the network, or
 `?sslmode=disable` to turn it off. Other modes, such as `verify-full`, aren't supported, but the
 server's certificate and host name are always checked, even without `sslmode`. The certificate must
-come from an authority that the system trusts. For a private one, set `SSL_CERT_FILE` to a PEM file
-of authorities. It replaces the system's list, including for sign-in and other HTTPS requests, so
-add the private authority to a copy of that list.
+come from an authority that the system trusts. For a private one, such as Amazon RDS uses, put its PEM
+file in a folder of its own, and set `SSL_CERT_DIR` to the system's folder and that one, such as
+`/etc/ssl/certs:/etc/ssl/database`. This replaces the default list, including for sign-in and other
+HTTPS requests, which is why it needs both. In Kubernetes, mount the folder with the chart's
+`volumes` and `volumeMounts`.
 
 Connect to Postgres directly, or through a pooler in session mode. Transaction mode, such as in
 PgBouncer, doesn't keep `SET statement_timeout` or the migration lock with the connection that

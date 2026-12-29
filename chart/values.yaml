@@ -32,6 +32,23 @@ resources:
   limits:
     memory: 256Mi
 
+# Extra labels for the pods.
+podLabels: {}
+
+# Which nodes can run the pods. The published image is for arm64 only, so a cluster that also has other
+# nodes needs {kubernetes.io/arch: arm64}.
+nodeSelector: {}
+
+# Extra volumes, and where to mount them. For example, a ConfigMap with a private certificate authority.
+volumes: []
+  # - name: database-ca
+  #   configMap:
+  #     name: database-ca
+volumeMounts: []
+  # - name: database-ca
+  #   mountPath: /etc/ssl/database
+  #   readOnly: true
+
 # A pod that isn't serving after this long is restarted. Must be longer than your slowest migrations,
 # because a restart interrupts them, and than waiting for another pod to run them.
 startupTimeoutSeconds: 3600

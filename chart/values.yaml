@@ -32,6 +32,10 @@ resources:
   limits:
     memory: 256Mi
 
+# The name of an existing ServiceAccount, such as one that a cloud provider gives access to the bucket.
+# By default, pods use the namespace's `default` one. No Kubernetes API token is mounted either way.
+serviceAccountName: ""
+
 # Extra labels for the pods.
 podLabels: {}
 

@@ -393,16 +393,25 @@ async fn sessions_end() {
 const MEMBER_ROUTES: &[(&str, &str)] = &[
     ("GET", "/"),
     ("GET", "/account"),
-    ("GET", "/agents/1"),
-    ("GET", "/subjects/1"),
-    ("GET", "/works/1"),
-    ("GET", "/instances/1/marcxml"),
-    ("GET", "/files/1"),
+    ("GET", "/agents/00000000-0000-0000-0000-000000000000"),
+    ("GET", "/subjects/00000000-0000-0000-0000-000000000000"),
+    ("GET", "/works/00000000-0000-0000-0000-000000000000"),
+    (
+        "GET",
+        "/instances/00000000-0000-0000-0000-000000000000/marcxml",
+    ),
+    ("GET", "/files/00000000-0000-0000-0000-000000000000"),
     ("POST", "/account/app-passwords"),
-    ("POST", "/account/app-passwords/1/delete"),
-    ("POST", "/loans/1/renew"),
-    ("POST", "/instances/1/hold"),
-    ("POST", "/holds/1/cancel"),
+    (
+        "POST",
+        "/account/app-passwords/00000000-0000-0000-0000-000000000000/delete",
+    ),
+    ("POST", "/loans/00000000-0000-0000-0000-000000000000/renew"),
+    (
+        "POST",
+        "/instances/00000000-0000-0000-0000-000000000000/hold",
+    ),
+    ("POST", "/holds/00000000-0000-0000-0000-000000000000/cancel"),
 ];
 
 const LIBRARIAN_ROUTES: &[(&str, &str)] = &[
@@ -411,27 +420,48 @@ const LIBRARIAN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/desk/return"),
     ("GET", "/files"),
     ("POST", "/files/scan"),
-    ("POST", "/files/1/attach"),
-    ("POST", "/files/1/create"),
-    ("POST", "/files/1/ignore"),
+    ("GET", "/files/upload"),
+    ("GET", "/files/uploaded"),
+    ("POST", "/files/00000000-0000-0000-0000-000000000000/attach"),
+    ("POST", "/files/00000000-0000-0000-0000-000000000000/create"),
+    ("POST", "/files/00000000-0000-0000-0000-000000000000/ignore"),
     ("GET", "/import"),
     ("POST", "/import"),
     ("GET", "/instances/new"),
     ("POST", "/instances/new"),
-    ("GET", "/instances/1/edit"),
-    ("POST", "/instances/1/edit"),
-    ("POST", "/instances/1/delete"),
-    ("GET", "/instances/1/items"),
-    ("POST", "/instances/1/items"),
-    ("GET", "/items/1/edit"),
-    ("POST", "/items/1/edit"),
-    ("GET", "/jobs/1"),
-    ("POST", "/jobs/1/apply"),
+    (
+        "GET",
+        "/instances/00000000-0000-0000-0000-000000000000/edit",
+    ),
+    (
+        "POST",
+        "/instances/00000000-0000-0000-0000-000000000000/edit",
+    ),
+    (
+        "POST",
+        "/instances/00000000-0000-0000-0000-000000000000/delete",
+    ),
+    (
+        "GET",
+        "/instances/00000000-0000-0000-0000-000000000000/items",
+    ),
+    (
+        "POST",
+        "/instances/00000000-0000-0000-0000-000000000000/items",
+    ),
+    ("GET", "/items/00000000-0000-0000-0000-000000000000/edit"),
+    ("POST", "/items/00000000-0000-0000-0000-000000000000/edit"),
+    ("GET", "/jobs/00000000-0000-0000-0000-000000000000"),
+    ("POST", "/jobs/00000000-0000-0000-0000-000000000000/apply"),
     ("GET", "/lookup"),
     ("POST", "/lookup"),
 ];
 
-const APP_ROUTES: &[&str] = &["/opds", "/opds/publications", "/opds/files/1"];
+const APP_ROUTES: &[&str] = &[
+    "/opds",
+    "/opds/publications",
+    "/opds/files/00000000-0000-0000-0000-000000000000",
+];
 
 const PUBLIC_ROUTES: &[&str] = &[
     "/.well-known/security.txt",
@@ -439,6 +469,7 @@ const PUBLIC_ROUTES: &[&str] = &[
     "/auth/login",
     "/auth/logout",
     "/healthz",
+    "/icon.svg",
     "/readyz",
     "/signed-out",
     "/style.css",
@@ -497,7 +528,7 @@ fn every_route_is_listed() {
         let source = std::fs::read_to_string(file.unwrap().path()).unwrap();
         for call in source.split(".route(").skip(1) {
             let path = call.split('"').nth(1).unwrap();
-            found.push(path.replace("{id}", "1"));
+            found.push(path.replace("{id}", "00000000-0000-0000-0000-000000000000"));
         }
     }
     found.sort_unstable();
@@ -516,7 +547,8 @@ async fn other_sites_cannot_submit_forms() {
         &["null"],
         &[ORIGIN, ORIGIN],
     ] {
-        let mut request = Request::post("/instances/1/hold").header(header::COOKIE, &user.cookie);
+        let mut request = Request::post("/instances/00000000-0000-0000-0000-000000000000/hold")
+            .header(header::COOKIE, &user.cookie);
         for origin in origins {
             request = request.header(header::ORIGIN, *origin);
         }
@@ -524,6 +556,8 @@ async fn other_sites_cannot_submit_forms() {
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origins:?}");
     }
     // With the right origin, it gets as far as looking for the instance.
-    let page = user.post("/instances/0/hold", &[]).await;
+    let page = user
+        .post("/instances/00000000-0000-0000-0000-000000000000/hold", &[])
+        .await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
 }

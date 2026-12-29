@@ -28,6 +28,8 @@ pub const STATUSES: &[(&str, &str)] = &[
 #[diesel(table_name = items, check_for_backend(diesel::pg::Pg))]
 pub struct Item {
     pub id: i64,
+    /// For links
+    pub uuid: uuid::Uuid,
     pub instance_id: i64,
     pub barcode: String,
     pub call_number: String,

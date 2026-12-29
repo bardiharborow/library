@@ -12,14 +12,24 @@ use crate::{AppError, auth::User, error::ErrorMessage, security};
 
 /// Pages have no scripts at all, so the policy needs no nonces. Nothing can run even if text from
 /// another catalogue were shown as HTML.
-const POLICY: &str = "default-src 'none'; style-src 'self'; form-action 'self'; \
+const POLICY: &str = "default-src 'none'; style-src 'self'; form-action 'self'; img-src 'self'; \
                       base-uri 'none'; frame-ancestors 'none'";
 
 pub fn render(template: &impl Template) -> Result<Response, AppError> {
+    render_with_policy(template, POLICY)
+}
+
+/// Renders a page whose forms can also be sent to another origin.
+pub fn render_with_form_to(template: &impl Template, origin: &str) -> Result<Response, AppError> {
+    let allowed = format!("form-action 'self' {origin}");
+    render_with_policy(template, &POLICY.replace("form-action 'self'", &allowed))
+}
+
+fn render_with_policy(template: &impl Template, policy: &str) -> Result<Response, AppError> {
     let html = template
         .render()
         .map_err(|e| anyhow::Error::new(e).context("failed to render a page"))?;
-    let policy = security::content_security_policy(POLICY)?;
+    let policy = security::content_security_policy(policy)?;
     Ok(([(header::CONTENT_SECURITY_POLICY, policy)], Html(html)).into_response())
 }
 
@@ -93,15 +103,24 @@ pub async fn show_errors(request: Request, next: Next) -> Response {
 }
 
 pub async fn style() -> Response {
+    asset(
+        "text/css; charset=utf-8",
+        include_str!("../../templates/style.css"),
+    )
+}
+
+/// Without an icon, browsers ask for `/favicon.ico`.
+pub async fn icon() -> Response {
+    asset("image/svg+xml", include_str!("../../templates/icon.svg"))
+}
+
+fn asset(content_type: &'static str, content: &'static str) -> Response {
     let headers = [
-        (
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/css; charset=utf-8"),
-        ),
+        (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
         (
             header::CACHE_CONTROL,
             HeaderValue::from_static("public, max-age=3600"),
         ),
     ];
-    (headers, include_str!("../../templates/style.css")).into_response()
+    (headers, content).into_response()
 }

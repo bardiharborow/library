@@ -4,6 +4,7 @@ mod desk;
 mod edit;
 mod files;
 mod health;
+mod ids;
 mod lookup;
 mod opds;
 pub(crate) mod pages;
@@ -74,6 +75,7 @@ pub fn router(state: AppState) -> Router {
         .merge(security_txt::router())
         .merge(session::router())
         .route("/style.css", axum::routing::get(pages::style))
+        .route("/icon.svg", axum::routing::get(pages::icon))
         .merge(members)
         .merge(librarians)
         .merge(apps)

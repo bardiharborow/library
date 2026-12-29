@@ -40,8 +40,6 @@ pub enum AppError {
     Upload(#[from] MultipartError),
     #[error("{}", .0.body_text())]
     NotAnUpload(#[from] MultipartRejection),
-    #[error("{}", .0.body_text())]
-    Path(PathRejection),
     #[error("service unavailable")]
     Unavailable(#[source] RunError),
     #[error("service unavailable")]
@@ -72,7 +70,6 @@ impl AppError {
             Self::Query(rejection) => rejection.status(),
             Self::Upload(rejection) => rejection.status(),
             Self::NotAnUpload(rejection) => rejection.status(),
-            Self::Path(rejection) => rejection.status(),
             Self::Unavailable(_) | Self::QueryCanceled(_) | Self::Timeout | Self::BodyTimeout => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -89,7 +86,8 @@ impl From<PathRejection> for AppError {
                 anyhow::Error::new(rejection).context("failed to extract path parameters"),
             );
         }
-        Self::Path(rejection)
+        // Every parameter is a UUID, so nothing can be there.
+        Self::NotFound
     }
 }
 

@@ -695,6 +695,7 @@ dependencies = [
  "serde_json",
  "sqlstate",
  "time",
+ "uuid",
 ]
 
 [[package]]
@@ -1685,6 +1686,7 @@ dependencies = [
  "diesel_migrations",
  "dotenvy",
  "futures-util",
+ "hmac",
  "http-body-util",
  "object_store",
  "openidconnect",
@@ -1705,6 +1707,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
  "zip",
 ]
 

@@ -17,7 +17,7 @@
 <ul class="works">
   {% for work in page.works %}
   <li>
-    <a href="/works/{{ work.id }}">{{ work.title }}{% if !work.subtitle.is_empty() %}: {{ work.subtitle }}{% endif %}</a>
+    <a href="/works/{{ work.uuid }}">{{ work.title }}{% if !work.subtitle.is_empty() %}: {{ work.subtitle }}{% endif %}</a>
     {% if !work.contributors.is_empty() %}<span>{% for c in work.contributors %}{% if !loop.first %}; {% endif %}{{ c.name }}{% if c.role != "aut" %} ({{ c.role_label() }}){% endif %}{% endfor %}</span>{% endif %}
   </li>
   {% endfor %}

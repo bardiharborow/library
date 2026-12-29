@@ -19,11 +19,12 @@ axum = { version = "0.8", features = ["macros", "multipart"] }
 axum-extra = { version = "0.12", features = ["cookie"] }
 base64 = "0.23.1"
 bb8 = "0.9"
-diesel = { version = "2.4", features = ["postgres_backend", "serde_json", "time"] }
+diesel = { version = "2.4", features = ["postgres_backend", "serde_json", "time", "uuid"] }
 diesel-async = { version = "0.10", features = ["bb8", "migrations", "postgres"] }
 diesel_migrations = "2.4"
 dotenvy = "0.15"
 futures-util = "0.3.34"
+hmac = "0.13"
 object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
 openidconnect = { version = "4.1.1", default-features = false }
 quick-xml = "0.43.0"
@@ -52,6 +53,7 @@ tower-http = { version = "0.7", features = ["catch-panic", "request-id", "timeou
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = "2.5.9"
+uuid = { version = "1.30", features = ["serde"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]

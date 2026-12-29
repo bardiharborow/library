@@ -7,7 +7,7 @@
 <p>No catalogue knows this one.</p>
 <p class="actions"><a href="/lookup">Look up something else</a>{% if adding %} <a href="/instances/new">Enter it by hand</a>{% endif %}</p>
 {% else %}
-<form method="post" action="/jobs/{{ job_id }}/apply">
+<form method="post" action="/jobs/{{ job }}/apply">
   {% for choice in choices %}
   <fieldset class="choice">
     <legend>{{ choice.field.label() }}</legend>

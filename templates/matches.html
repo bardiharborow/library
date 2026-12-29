@@ -4,7 +4,7 @@
 <h1>Which one is it?</h1>
 <ul class="works">
   {% for m in matches %}
-  <li><a href="/jobs/{{ job_id }}?match={{ m.number }}">{{ m.record.title }}{% if !m.record.subtitle.is_empty() %}: {{ m.record.subtitle }}{% endif %}</a>
+  <li><a href="/jobs/{{ job }}?match={{ m.number }}">{{ m.record.title }}{% if !m.record.subtitle.is_empty() %}: {{ m.record.subtitle }}{% endif %}</a>
     <span>{% if !m.contributors.is_empty() %}{{ m.contributors }}. {% endif %}{{ m.record.publisher }}{% if !m.record.publisher.is_empty() && !m.record.published.is_empty() %}, {% endif %}{{ m.record.published }} ({{ m.source }})</span></li>
   {% endfor %}
 </ul>

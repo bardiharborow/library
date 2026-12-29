@@ -11,16 +11,18 @@ use diesel::prelude::*;
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use serde::Deserialize;
 use serde_json::Value;
+use uuid::Uuid;
 
-use super::{browse::format_size, lookup, pages};
+use super::{browse::format_size, ids::Table, lookup, pages};
 use crate::{
     AppError, AppState,
     auth::User,
     catalogue::{Candidate, store},
     db::Deadline,
-    extract::{Form, Path},
+    extract::{Form, Path, Query},
+    files::{self, UploadForm},
     jobs::Job,
-    schema::{digital_files, instances},
+    schema::{digital_files, instances, works},
 };
 
 pub fn members() -> Router<AppState> {
@@ -31,6 +33,8 @@ pub fn librarians() -> Router<AppState> {
     Router::new()
         .route("/files", get(review))
         .route("/files/scan", post(scan))
+        .route("/files/upload", get(upload_form))
+        .route("/files/uploaded", get(uploaded))
         .route("/files/{id}/attach", post(attach))
         .route("/files/{id}/create", post(create))
         .route("/files/{id}/ignore", post(ignore))
@@ -40,13 +44,13 @@ pub async fn download(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let files = state.files.as_ref().ok_or(AppError::NotFound)?;
     let (key, instance_id): (String, Option<i64>) = {
         let mut conn = deadline.connection(&state).await?;
         digital_files::table
-            .find(id)
+            .filter(digital_files::uuid.eq(uuid))
             .filter(digital_files::present)
             .select((digital_files::object_key, digital_files::instance_id))
             .first(&mut conn)
@@ -71,7 +75,7 @@ struct FilesPage {
 }
 
 struct Unmatched {
-    id: i64,
+    uuid: Uuid,
     key: String,
     size: String,
     title: String,
@@ -84,14 +88,14 @@ async fn review(
     user: User,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let rows: Vec<(i64, String, i64, Option<Value>)> = digital_files::table
+    let rows: Vec<(Uuid, String, i64, Option<Value>)> = digital_files::table
         .filter(digital_files::instance_id.is_null())
         .filter(digital_files::present)
         .filter(digital_files::ignored.eq(false))
         .order(digital_files::object_key)
         .limit(100)
         .select((
-            digital_files::id,
+            digital_files::uuid,
             digital_files::object_key,
             digital_files::size,
             digital_files::candidate,
@@ -100,7 +104,7 @@ async fn review(
         .await?;
     let files = rows
         .into_iter()
-        .map(|(id, key, size, candidate)| {
+        .map(|(uuid, key, size, candidate)| {
             let record = candidate
                 .and_then(|value| serde_json::from_value::<Candidate>(value).ok())
                 .map_or_default(|candidate| candidate.record);
@@ -110,7 +114,7 @@ async fn review(
                 .map(|c| c.name.as_str())
                 .collect();
             Unmatched {
-                id,
+                uuid,
                 key,
                 size: format_size(size),
                 contributors: names.join("; "),
@@ -131,9 +135,101 @@ async fn scan(
     _: User,
 ) -> Result<Response, AppError> {
     if state.files.is_none() {
-        return Err(AppError::Conflict("No bucket is set up.".to_owned()));
+        return Err(no_bucket());
     }
     lookup::queue(&state, deadline, &Job::Scan).await
+}
+
+fn no_bucket() -> AppError {
+    AppError::Conflict("No bucket is set up.".to_owned())
+}
+
+#[derive(Template)]
+#[template(path = "upload.html")]
+struct UploadPage {
+    user: Option<User>,
+    /// The title and number of the edition that the file is for
+    edition: Option<(String, i64)>,
+    form: UploadForm,
+    accept: String,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    instance: Option<Uuid>,
+}
+
+async fn upload_form(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    user: User,
+    Query(target): Query<Target>,
+) -> Result<Response, AppError> {
+    let bucket = state.files.as_ref().ok_or_else(no_bucket)?;
+    let edition = match target.instance {
+        Some(uuid) => {
+            let mut conn = deadline.connection(&state).await?;
+            let id = Table::Instances.id(&mut conn, uuid).await?;
+            let stored = store::load(&mut conn, id, false).await?;
+            Some((stored.record.title, id))
+        }
+        None => None,
+    };
+    let redirect = state
+        .config
+        .public_url
+        .join("/files/uploaded")
+        .map_err(anyhow::Error::new)?;
+    let form = bucket.upload_form(&redirect, target.instance).await?;
+    let origin = form.action.origin().ascii_serialization();
+    let page = UploadPage {
+        user: Some(user),
+        edition,
+        form,
+        accept: files::accepted(),
+    };
+    pages::render_with_form_to(&page, &origin)
+}
+
+#[derive(Deserialize)]
+struct Uploaded {
+    key: String,
+}
+
+/// Where the bucket sends the browser after an upload.
+///
+/// Other sites can link here too, but that does no more than a scan would. In particular, only the
+/// file's folder decides which edition it belongs to.
+async fn uploaded(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    user: User,
+    Query(uploaded): Query<Uploaded>,
+) -> Result<Response, AppError> {
+    if files::media_type(&uploaded.key).is_none() {
+        return Err(AppError::Validation(format!(
+            "The file is in the bucket, but the library only lists these kinds: {}.",
+            files::accepted().replace(',', ", ")
+        )));
+    }
+    let bucket = state.files.as_ref().ok_or_else(no_bucket)?;
+    if let Ok(key) = object_store::path::Path::parse(&uploaded.key)
+        && let Some(instance) = bucket.edition(&key)
+        && files::add(&state, &key).await?
+    {
+        let mut conn = deadline.connection(&state).await?;
+        let work: Option<Uuid> = instances::table
+            .inner_join(works::table)
+            .filter(instances::uuid.eq(instance))
+            .select(works::uuid)
+            .first(&mut conn)
+            .await
+            .optional()?;
+        // Without its edition, the file waits for review.
+        let page = work.map_or_else(|| "/files".to_owned(), |uuid| format!("/works/{uuid}"));
+        return Ok(Redirect::to(&page).into_response());
+    }
+    scan(State(state), Extension(deadline), user).await
 }
 
 #[derive(Deserialize)]
@@ -146,10 +242,11 @@ async fn attach(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
     Form(form): Form<Attach>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
+    let id = Table::DigitalFiles.id(&mut conn, uuid).await?;
     let known = match form.instance.trim().parse::<i64>() {
         Ok(number) => instances::table
             .find(number)
@@ -180,10 +277,11 @@ async fn create(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let work_id = conn
+    let id = Table::DigitalFiles.id(&mut conn, uuid).await?;
+    let work = conn
         .transaction(async |conn| {
             let candidate: Option<Value> = digital_files::table
                 .find(id)
@@ -207,19 +305,20 @@ async fn create(
                 .set(digital_files::instance_id.eq(instance_id))
                 .execute(conn)
                 .await?;
-            Ok::<_, AppError>(store::load(conn, instance_id, false).await?.work_id)
+            Ok::<_, AppError>(store::load(conn, instance_id, false).await?.work_uuid)
         })
         .await?;
-    Ok(Redirect::to(&format!("/works/{work_id}")).into_response())
+    Ok(Redirect::to(&format!("/works/{work}")).into_response())
 }
 
 async fn ignore(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
+    let id = Table::DigitalFiles.id(&mut conn, uuid).await?;
     diesel::update(digital_files::table.find(id))
         .set(digital_files::ignored.eq(true))
         .execute(&mut conn)

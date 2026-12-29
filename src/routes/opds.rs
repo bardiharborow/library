@@ -13,6 +13,7 @@ use diesel_async::RunQueryDsl;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
+use uuid::Uuid;
 
 use super::files;
 use crate::{
@@ -138,13 +139,13 @@ async fn publications(
     let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
     let total = rows.first().map_or(0, |row| row.total);
     let stored = store::load_many(&mut conn, &ids).await?;
-    let files: Vec<(Option<i64>, i64, String)> = digital_files::table
+    let files: Vec<(Option<i64>, Uuid, String)> = digital_files::table
         .filter(digital_files::instance_id.eq_any(&ids))
         .filter(digital_files::present)
         .order(digital_files::id)
         .select((
             digital_files::instance_id,
-            digital_files::id,
+            digital_files::uuid,
             digital_files::media_type,
         ))
         .load(&mut conn)
@@ -156,10 +157,10 @@ async fn publications(
             let downloads: Vec<Value> = files
                 .iter()
                 .filter(|(instance_id, ..)| *instance_id == Some(stored.instance_id))
-                .map(|(_, id, media_type)| {
+                .map(|(_, uuid, media_type)| {
                     json!({
                         "rel": "http://opds-spec.org/acquisition",
-                        "href": link(&state, &format!("/opds/files/{id}")),
+                        "href": link(&state, &format!("/opds/files/{uuid}")),
                         "type": media_type,
                     })
                 })

@@ -6,6 +6,7 @@ diesel::table! {
         kind -> Text,
         name -> Text,
         uri -> Text,
+        uuid -> Uuid,
     }
 }
 
@@ -16,6 +17,7 @@ diesel::table! {
         user_id -> Int8,
         label -> Text,
         created_at -> Timestamptz,
+        uuid -> Uuid,
     }
 }
 
@@ -40,6 +42,7 @@ diesel::table! {
         ignored -> Bool,
         present -> Bool,
         created_at -> Timestamptz,
+        uuid -> Uuid,
     }
 }
 
@@ -51,6 +54,7 @@ diesel::table! {
         item_id -> Nullable<Int8>,
         pickup_by -> Nullable<Date>,
         created_at -> Timestamptz,
+        uuid -> Uuid,
     }
 }
 
@@ -78,6 +82,7 @@ diesel::table! {
         sources -> Jsonb,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        uuid -> Uuid,
     }
 }
 
@@ -90,6 +95,7 @@ diesel::table! {
         location -> Text,
         status -> Text,
         created_at -> Timestamptz,
+        uuid -> Uuid,
     }
 }
 
@@ -103,6 +109,7 @@ diesel::table! {
         attempts -> Int4,
         run_at -> Timestamptz,
         created_at -> Timestamptz,
+        uuid -> Uuid,
     }
 }
 
@@ -115,6 +122,7 @@ diesel::table! {
         due_on -> Date,
         renewals -> Int4,
         returned_on -> Nullable<Date>,
+        uuid -> Uuid,
     }
 }
 
@@ -160,6 +168,7 @@ diesel::table! {
         scheme -> Text,
         term -> Text,
         uri -> Text,
+        uuid -> Uuid,
     }
 }
 
@@ -195,6 +204,7 @@ diesel::table! {
         sources -> Jsonb,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        uuid -> Uuid,
     }
 }
 

@@ -12,8 +12,9 @@ use axum::{
 use diesel_async::AsyncConnection;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
+use uuid::Uuid;
 
-use super::pages;
+use super::{ids::Table, pages};
 use crate::{
     AppError, AppState,
     auth::User,
@@ -45,8 +46,8 @@ pub fn router() -> Router<AppState> {
 #[template(path = "lookup.html")]
 struct LookupPage {
     user: Option<User>,
-    instance: Option<i64>,
-    work: Option<i64>,
+    instance: Option<Uuid>,
+    work: Option<Uuid>,
     title: String,
     by: String,
     value: String,
@@ -55,8 +56,8 @@ struct LookupPage {
 
 #[derive(Deserialize)]
 struct Target {
-    instance: Option<i64>,
-    work: Option<i64>,
+    instance: Option<Uuid>,
+    work: Option<Uuid>,
 }
 
 async fn form(
@@ -67,8 +68,9 @@ async fn form(
 ) -> Result<Response, AppError> {
     let mut title = String::new();
     let (mut by, mut value) = ("isbn", String::new());
-    if let Some(id) = target.instance {
+    if let Some(uuid) = target.instance {
         let mut conn = deadline.connection(&state).await?;
+        let id = Table::Instances.id(&mut conn, uuid).await?;
         let record = store::load(&mut conn, id, false).await?.record;
         (by, value) = ["isbn", "lccn"]
             .into_iter()
@@ -114,10 +116,19 @@ async fn start(
             });
         }
     };
-    let job = Job::Lookup {
-        query,
-        instance_id: target.instance,
-        work_id: target.work,
+    let job = {
+        let mut conn = deadline.connection(&state).await?;
+        Job::Lookup {
+            query,
+            instance_id: match target.instance {
+                Some(uuid) => Some(Table::Instances.id(&mut conn, uuid).await?),
+                None => None,
+            },
+            work_id: match target.work {
+                Some(uuid) => Some(Table::Works.id(&mut conn, uuid).await?),
+                None => None,
+            },
+        }
     };
     queue(&state, deadline, &job).await
 }
@@ -125,9 +136,9 @@ async fn start(
 /// Adds a job, and shows its progress.
 pub async fn queue(state: &AppState, deadline: Deadline, job: &Job) -> Result<Response, AppError> {
     let mut conn = deadline.connection(state).await?;
-    let id = jobs::add(&mut conn, job).await?;
+    let uuid = jobs::add(&mut conn, job).await?;
     state.new_job.notify_one();
-    Ok(Redirect::to(&format!("/jobs/{id}")).into_response())
+    Ok(Redirect::to(&format!("/jobs/{uuid}")).into_response())
 }
 
 #[derive(Template)]
@@ -170,7 +181,7 @@ struct JobPage {
 #[template(path = "merge.html")]
 struct MergePage {
     user: Option<User>,
-    job_id: i64,
+    job: Uuid,
     adding: bool,
     found: usize,
     errors: Vec<(String, String)>,
@@ -182,7 +193,7 @@ struct MergePage {
 #[template(path = "matches.html")]
 struct MatchesPage {
     user: Option<User>,
-    job_id: i64,
+    job: Uuid,
     matches: Vec<Match>,
 }
 
@@ -225,11 +236,11 @@ async fn show(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
     Query(which): Query<Which>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let status = jobs::status(&mut conn, id).await?;
+    let status = jobs::status(&mut conn, uuid).await?;
     let job = job_of(&status)?;
     let done = status.state == "done";
     if done
@@ -244,7 +255,7 @@ async fn show(
         if by_title && which.r#match.is_none() && candidates.len() > 1 {
             return pages::render(&MatchesPage {
                 user: Some(user),
-                job_id: id,
+                job: status.uuid,
                 matches: matches(candidates),
             });
         }
@@ -254,7 +265,7 @@ async fn show(
         };
         return pages::render(&MergePage {
             user: Some(user),
-            job_id: id,
+            job: status.uuid,
             adding: instance_id.is_none(),
             found: candidates.len(),
             errors: errors
@@ -387,13 +398,13 @@ async fn apply(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
     Form(picks): Form<HashMap<String, String>>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let work_id = conn
+    let work = conn
         .transaction(async |conn| {
-            let status = jobs::status(conn, id).await?;
+            let status = jobs::status(conn, uuid).await?;
             let Job::Lookup {
                 instance_id,
                 work_id,
@@ -450,8 +461,8 @@ async fn apply(
             for candidate in used {
                 store::keep_original(conn, instance_id, candidate).await?;
             }
-            Ok(store::load(conn, instance_id, false).await?.work_id)
+            Ok(store::load(conn, instance_id, false).await?.work_uuid)
         })
         .await?;
-    Ok(Redirect::to(&format!("/works/{work_id}")).into_response())
+    Ok(Redirect::to(&format!("/works/{work}")).into_response())
 }

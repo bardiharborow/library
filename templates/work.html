@@ -3,14 +3,14 @@
 {% block main %}
 <h1 {% if !language_tag.is_empty() %}lang="{{ language_tag }}"{% endif %}>{{ record.title }}{% if !record.subtitle.is_empty() %}: {{ record.subtitle }}{% endif %}</h1>
 {% if !contributors.is_empty() %}
-<p>{% for c in contributors %}{% if !loop.first %}; {% endif %}<a href="/agents/{{ c.id }}">{{ c.name }}</a>{% if c.note != "author" %} ({{ c.note }}){% endif %}{% endfor %}</p>
+<p>{% for c in contributors %}{% if !loop.first %}; {% endif %}<a href="/agents/{{ c.uuid }}">{{ c.name }}</a>{% if c.note != "author" %} ({{ c.note }}){% endif %}{% endfor %}</p>
 {% endif %}
 {% for line in record.summary.lines() %}<p>{{ line }}</p>{% endfor %}
 <dl>
   {% if !record.language.is_empty() %}<dt>Language</dt><dd><a href="https://id.loc.gov/vocabulary/languages/{{ record.language }}" rel="noreferrer">{{ record.language }}</a></dd>{% endif %}
   {% if !record.lcc.is_empty() %}<dt>Library of Congress class</dt><dd>{{ record.lcc }}</dd>{% endif %}
   {% if !record.ddc.is_empty() %}<dt>Dewey class</dt><dd>{{ record.ddc }}</dd>{% endif %}
-  {% if !subjects.is_empty() %}<dt>Subjects</dt><dd><ul class="tags">{% for s in subjects %}<li><a href="/subjects/{{ s.id }}">{{ s.name }}</a></li>{% endfor %}</ul></dd>{% endif %}
+  {% if !subjects.is_empty() %}<dt>Subjects</dt><dd><ul class="tags">{% for s in subjects %}<li><a href="/subjects/{{ s.uuid }}">{{ s.name }}</a></li>{% endfor %}</ul></dd>{% endif %}
 </dl>
 <h2>Editions</h2>
 {% for edition in editions %}
@@ -30,29 +30,30 @@
   </dl>
   {% if !edition.files.is_empty() %}
   <h4>Download</h4>
-  <ul>{% for f in edition.files %}<li><a href="/files/{{ f.id }}">{{ f.format }}, {{ f.size }}</a></li>{% endfor %}</ul>
+  <ul>{% for f in edition.files %}<li><a href="/files/{{ f.uuid }}">{{ f.format }}, {{ f.size }}</a></li>{% endfor %}</ul>
   {% endif %}
   {% if !edition.copies.is_empty() %}
   <h4>Copies</h4>
   <ul>
     {% for copy in edition.copies %}
-    <li>{% if !copy.item.call_number.is_empty() %}{{ copy.item.call_number }}, {% endif %}{% if !copy.item.location.is_empty() %}{{ copy.item.location }}, {% endif %}<strong>{{ copy.availability }}</strong>{% if librarian %} ({{ copy.item.barcode }}, <a href="/items/{{ copy.item.id }}/edit" aria-label="Edit copy {{ copy.item.barcode }}">edit</a>){% endif %}</li>
+    <li>{% if !copy.item.call_number.is_empty() %}{{ copy.item.call_number }}, {% endif %}{% if !copy.item.location.is_empty() %}{{ copy.item.location }}, {% endif %}<strong>{{ copy.availability }}</strong>{% if librarian %} ({{ copy.item.barcode }}, <a href="/items/{{ copy.item.uuid }}/edit" aria-label="Edit copy {{ copy.item.barcode }}">edit</a>){% endif %}</li>
     {% endfor %}
   </ul>
   {% endif %}
   <div class="actions">
-    {% if edition.hold == Hold::Possible %}<form method="post" action="/instances/{{ id }}/hold"><button>Place a hold</button></form>{% endif %}
+    {% if edition.hold == Hold::Possible %}<form method="post" action="/instances/{{ edition.stored.instance_uuid }}/hold"><button>Place a hold</button></form>{% endif %}
     {% if edition.hold == Hold::Placed %}<a href="/account">You have a hold on this</a>{% endif %}
-    <a href="/instances/{{ id }}/marcxml">MARCXML</a>
+    <a href="/instances/{{ edition.stored.instance_uuid }}/marcxml">MARCXML</a>
     {% if librarian %}
-    <a href="/instances/{{ id }}/edit">Edit</a>
-    <a href="/lookup?instance={{ id }}">Look up</a>
-    <a href="/instances/{{ id }}/items">Add a copy</a>
+    <a href="/instances/{{ edition.stored.instance_uuid }}/edit">Edit</a>
+    <a href="/lookup?instance={{ edition.stored.instance_uuid }}">Look up</a>
+    <a href="/instances/{{ edition.stored.instance_uuid }}/items">Add a copy</a>
+    {% if has_bucket %}<a href="/files/upload?instance={{ edition.stored.instance_uuid }}">Upload a file</a>{% endif %}
     {% endif %}
   </div>
 </article>
 {% endfor %}
 {% if librarian %}
-<p class="actions"><a href="/lookup?work={{ work_id }}">Look up another edition</a> <a href="/instances/new?work={{ work_id }}">Add another edition by hand</a></p>
+<p class="actions"><a href="/lookup?work={{ uuid }}">Look up another edition</a> <a href="/instances/new?work={{ uuid }}">Add another edition by hand</a></p>
 {% endif %}
 {% endblock %}

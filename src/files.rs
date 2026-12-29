@@ -1,35 +1,51 @@
-//! Digital files in an S3 bucket, which the app only reads.
+//! Digital files in an S3 bucket. The app only reads them: browsers send uploads straight to the bucket.
 
 use std::{
     collections::HashMap,
+    fmt::Write,
     io::{self, Read, Seek, SeekFrom},
     sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, anyhow};
+use base64::{
+    Engine,
+    prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD},
+};
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use futures_util::TryStreamExt;
+use hmac::{Hmac, KeyInit, Mac};
 use object_store::{
     ObjectMeta, ObjectStore, ObjectStoreExt,
-    aws::{AmazonS3, AmazonS3Builder},
+    aws::{AmazonS3, AmazonS3Builder, AwsCredential},
     path::Path,
     signer::{Method, SignedUrlOptions, Signer},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::Sha256;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339, macros::format_description};
 use tokio::runtime::Handle;
 use url::Url;
+use uuid::Uuid;
 
 use crate::{
     AppState,
     catalogue::{Candidate, opf, store},
     config::BucketConfig,
-    schema::digital_files,
+    schema::{digital_files, instances},
 };
 
 /// How long a download link works. Downloads that have started aren't cut off.
 const LINK_LIFETIME: Duration = Duration::from_secs(300);
+/// How long an upload form works. It is only checked when an upload starts.
+const FORM_LIFETIME: time::Duration = time::Duration::hours(1);
+/// The most that S3 accepts from a form.
+const MAX_UPLOAD: u64 = 5 * 1024 * 1024 * 1024;
+/// Starts the name of the folder for files of one instance, before its UUID.
+const EDITION_FOLDER: &str = "edition-";
 /// How much to read from the bucket at once.
 const BLOCK: u64 = 256 * 1024;
 /// Far more than a book's metadata needs.
@@ -48,8 +64,18 @@ const MEDIA_TYPES: &[(&str, &str)] = &[
 #[derive(Clone)]
 pub struct Files {
     pub store: Arc<dyn ObjectStore>,
-    pub signer: Arc<dyn Signer>,
+    pub signer: Arc<AmazonS3>,
+    pub bucket: String,
     pub prefix: Path,
+}
+
+/// A form that lets a browser add one file to the bucket, without the file passing through the app.
+/// <https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-post-example.html>
+#[derive(Debug)]
+pub struct UploadForm {
+    pub action: Url,
+    /// Hidden fields, which must come before the file.
+    pub fields: Vec<(&'static str, String)>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +97,7 @@ impl Files {
         Ok(Self {
             store: Arc::<AmazonS3>::clone(&bucket),
             signer: bucket,
+            bucket: config.name.clone(),
             prefix: Path::parse(config.prefix.trim_matches('/')).context("invalid S3_PREFIX")?,
         })
     }
@@ -92,6 +119,121 @@ impl Files {
             .signed_url_opts(Method::GET, &path, LINK_LIFETIME, &options)
             .await?)
     }
+
+    /// Returns a form that anyone can use for a while. Afterwards, the bucket sends the browser to
+    /// `redirect`, with the file's `key` in the query. The file is for the edition with the UUID `instance`, if there is one.
+    pub async fn upload_form(
+        &self,
+        redirect: &Url,
+        instance: Option<Uuid>,
+    ) -> anyhow::Result<UploadForm> {
+        let credential = self.signer.credentials().get_credential().await?;
+        // Only signed links tell the bucket's address and region, whichever way they were set.
+        let mut action = self
+            .signer
+            .signed_url(Method::POST, &Path::from("x"), LINK_LIFETIME)
+            .await?;
+        let region = action
+            .query_pairs()
+            .find(|(name, _)| name == "X-Amz-Credential")
+            .and_then(|(_, scope)| scope.rsplit('/').nth(2).map(str::to_owned))
+            .context("a signed link has no region")?;
+        action.set_query(None);
+        let path = action.path().trim_end_matches('x').trim_end_matches('/');
+        let path = path.to_owned();
+        action.set_path(&path);
+
+        // Forms can't be told not to replace a file, so each gets a folder of its own.
+        let folder = BASE64_URL_SAFE_NO_PAD.encode(rand::random::<[u8; 12]>());
+        // The bucket only accepts this folder, so `edition` can trust it.
+        let edition = instance.map_or_else(String::new, |uuid| format!("{EDITION_FOLDER}{uuid}/"));
+        let folder = format!("{}/uploads/{edition}{folder}/", self.prefix);
+        let fields = sign_form(
+            &credential,
+            &region,
+            &self.bucket,
+            folder.trim_start_matches('/'),
+            redirect,
+            OffsetDateTime::now_utc(),
+        )?;
+        Ok(UploadForm { action, fields })
+    }
+
+    /// The instance that a file was uploaded for. It may have been deleted since.
+    pub fn edition(&self, key: &Path) -> Option<Uuid> {
+        let mut parts = key.prefix_match(&self.prefix)?;
+        if parts.next()?.as_ref() != "uploads" {
+            return None;
+        }
+        let edition = parts.next()?;
+        // Otherwise, this is the name of the file.
+        parts.next()?;
+        edition.as_ref().strip_prefix(EDITION_FOLDER)?.parse().ok()
+    }
+}
+
+fn sign_form(
+    credential: &AwsCredential,
+    region: &str,
+    bucket: &str,
+    folder: &str,
+    redirect: &Url,
+    now: OffsetDateTime,
+) -> anyhow::Result<Vec<(&'static str, String)>> {
+    let date = now.format(format_description!("[year][month][day]"))?;
+    let time = now.format(format_description!(
+        "[year][month][day]T[hour][minute][second]Z"
+    ))?;
+    let scope = format!("{}/{date}/{region}/s3/aws4_request", credential.key_id);
+    let mut fields = vec![
+        ("success_action_redirect", redirect.to_string()),
+        ("x-amz-algorithm", "AWS4-HMAC-SHA256".to_owned()),
+        ("x-amz-credential", scope),
+        ("x-amz-date", time),
+    ];
+    if let Some(token) = &credential.token {
+        fields.push(("x-amz-security-token", token.clone()));
+    }
+    let mut conditions = vec![
+        json!({ "bucket": bucket }),
+        json!(["starts-with", "$key", folder]),
+        json!(["content-length-range", 1, MAX_UPLOAD]),
+    ];
+    conditions.extend(fields.iter().map(|(name, value)| json!({ *name: value })));
+    let expiration = (now + FORM_LIFETIME)
+        .replace_nanosecond(0)?
+        .format(&Rfc3339)?;
+    let policy = json!({ "expiration": expiration, "conditions": conditions });
+    let policy = BASE64_STANDARD.encode(policy.to_string());
+
+    let mut key = format!("AWS4{}", credential.secret_key).into_bytes();
+    for part in [&date, region, "s3", "aws4_request"] {
+        key = hmac(&key, part)?;
+    }
+    let mut signature = String::new();
+    for byte in hmac(&key, &policy)? {
+        write!(signature, "{byte:02x}")?;
+    }
+    // The bucket fills in the name.
+    fields.push(("key", format!("{folder}${{filename}}")));
+    fields.push(("policy", policy));
+    fields.push(("x-amz-signature", signature));
+    Ok(fields)
+}
+
+fn hmac(key: &[u8], message: &str) -> anyhow::Result<Vec<u8>> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key)?;
+    mac.update(message.as_bytes());
+    Ok(mac.finalize().into_bytes().to_vec())
+}
+
+/// The extensions of files that the library keeps, for a file input's `accept` attribute.
+pub fn accepted() -> String {
+    let extensions: Vec<_> = MEDIA_TYPES
+        .iter()
+        .map(|(extension, _)| format!(".{extension}"))
+        .collect();
+    extensions.join(",")
 }
 
 /// The media type of a file, if it's of a kind that the library keeps.
@@ -134,34 +276,21 @@ pub async fn scan(state: &AppState) -> anyhow::Result<ScanResult> {
         let Some(media_type) = media_type(&key) else {
             continue;
         };
-        let version = object
-            .e_tag
-            .clone()
-            .unwrap_or_else(|| format!("{}-{}", object.last_modified.timestamp(), object.size));
+        let version = version(&object);
         let old = known.remove(&key);
         if let Some((_, old_version, true)) = &old
             && *old_version == version
         {
             continue;
         }
-        let candidate = if media_type == "application/epub+zip" {
-            match read_epub(Arc::clone(&files.store), object.clone()).await {
-                Ok(candidate) => candidate,
-                Err(error) => {
-                    tracing::warn!("failed to read metadata from {key}: {error:#}");
-                    result.unreadable.push(key.clone());
-                    None
-                }
-            }
-        } else {
-            None
-        };
         if old.is_some() {
             result.changed += 1;
         } else {
             result.added += 1;
         }
-        save(state, &object, media_type, &version, candidate).await?;
+        if !index(state, files, &object, media_type).await? {
+            result.unreadable.push(key);
+        }
     }
 
     // Only after the whole list was read, or a network error would look like deleted files.
@@ -179,17 +308,75 @@ pub async fn scan(state: &AppState) -> anyhow::Result<ScanResult> {
     Ok(result)
 }
 
+/// Adds one file without a scan. Returns whether the bucket has it.
+pub async fn add(state: &AppState, key: &Path) -> anyhow::Result<bool> {
+    let files = state.files.as_ref().context("S3_BUCKET is not set")?;
+    let Some(media_type) = media_type(key.as_ref()) else {
+        return Ok(false);
+    };
+    let object = match files.store.head(key).await {
+        Ok(object) => object,
+        Err(object_store::Error::NotFound { .. }) => return Ok(false),
+        Err(error) => return Err(error).context("failed to look up a file in the bucket"),
+    };
+    index(state, files, &object, media_type).await?;
+    Ok(true)
+}
+
+/// Changes when the file does.
+fn version(object: &ObjectMeta) -> String {
+    object
+        .e_tag
+        .clone()
+        .unwrap_or_else(|| format!("{}-{}", object.last_modified.timestamp(), object.size))
+}
+
+/// Saves what is known about a file. Returns false if its metadata couldn't be read.
+async fn index(
+    state: &AppState,
+    files: &Files,
+    object: &ObjectMeta,
+    media_type: &str,
+) -> anyhow::Result<bool> {
+    let mut readable = true;
+    let candidate = if media_type == "application/epub+zip" {
+        read_epub(Arc::clone(&files.store), object.clone())
+            .await
+            .unwrap_or_else(|error| {
+                let key = &object.location;
+                tracing::warn!("failed to read metadata from {key}: {error:#}");
+                readable = false;
+                None
+            })
+    } else {
+        None
+    };
+    let edition = files.edition(&object.location);
+    save(state, object, media_type, candidate, edition).await?;
+    Ok(readable)
+}
+
 async fn save(
     state: &AppState,
     object: &ObjectMeta,
     media_type: &str,
-    version: &str,
     candidate: Option<Candidate>,
+    edition: Option<Uuid>,
 ) -> anyhow::Result<()> {
     let mut conn = state.db.get().await?;
-    let matches = match &candidate {
-        Some(candidate) => store::matching(&mut conn, &candidate.record).await?,
-        None => Vec::new(),
+    let chosen: Option<i64> = match edition {
+        Some(uuid) => instances::table
+            .filter(instances::uuid.eq(uuid))
+            .select(instances::id)
+            .first(&mut conn)
+            .await
+            .optional()?,
+        None => None,
+    };
+    let matches = match (chosen, &candidate) {
+        (Some(id), _) => vec![id],
+        (None, Some(candidate)) => store::matching(&mut conn, &candidate.record).await?,
+        (None, None) => Vec::new(),
     };
     // Several editions can share an ISBN by mistake. A librarian has to choose then.
     let instance_id = match matches.as_slice() {
@@ -197,7 +384,7 @@ async fn save(
         _ => None,
     };
     let values = (
-        digital_files::version.eq(version),
+        digital_files::version.eq(version(object)),
         digital_files::size.eq(i64::try_from(object.size)?),
         digital_files::media_type.eq(media_type),
         digital_files::candidate.eq(candidate.map(serde_json::to_value).transpose()?),
@@ -317,6 +504,43 @@ mod tests {
         assert_eq!(media_type("a.pdf"), Some("application/pdf"));
         assert_eq!(media_type("cover.jpg"), None);
         assert_eq!(media_type("epub"), None);
+    }
+
+    #[test]
+    fn upload_forms_are_signed() {
+        let credential = AwsCredential {
+            key_id: "AKIAIOSFODNN7EXAMPLE".to_owned(),
+            secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_owned(),
+            token: Some("temporary".to_owned()),
+        };
+        let redirect = "https://library.test/files/uploaded".parse().unwrap();
+        let now = time::macros::datetime!(2026-01-02 03:04:05.6 UTC);
+        let fields = sign_form(&credential, "eu-west-1", "books", "a/b/", &redirect, now).unwrap();
+        let fields: HashMap<_, _> = fields.into_iter().collect();
+        assert_eq!(fields["key"], "a/b/${filename}");
+        let policy = BASE64_STANDARD.decode(&fields["policy"]).unwrap();
+        let policy: serde_json::Value = serde_json::from_slice(&policy).unwrap();
+        assert_eq!(
+            policy,
+            json!({
+                "expiration": "2026-01-02T04:04:05Z",
+                "conditions": [
+                    { "bucket": "books" },
+                    ["starts-with", "$key", "a/b/"],
+                    ["content-length-range", 1, 5_368_709_120_u64],
+                    { "success_action_redirect": "https://library.test/files/uploaded" },
+                    { "x-amz-algorithm": "AWS4-HMAC-SHA256" },
+                    { "x-amz-credential": "AKIAIOSFODNN7EXAMPLE/20260102/eu-west-1/s3/aws4_request" },
+                    { "x-amz-date": "20260102T030405Z" },
+                    { "x-amz-security-token": "temporary" },
+                ],
+            })
+        );
+        // From botocore, for the same policy.
+        assert_eq!(
+            fields["x-amz-signature"],
+            "52e117ab50c0c89532b78dde4b54bf660cca2682c5e8ca684141d45d96de0446"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

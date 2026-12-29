@@ -9,6 +9,7 @@ use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 use crate::{
     AppError, AppState, auth,
@@ -59,26 +60,26 @@ pub struct ImportResult {
 #[derive(Debug, Queryable, Selectable)]
 #[diesel(table_name = jobs, check_for_backend(diesel::pg::Pg))]
 pub struct Status {
-    pub id: i64,
+    pub uuid: Uuid,
     pub payload: Value,
     pub state: String,
     pub result: Option<Value>,
     pub error: String,
 }
 
-/// Adds a job to the queue. Call [`AppState::new_job`]'s `notify_one` once it is committed.
-pub async fn add(conn: &mut AsyncPgConnection, job: &Job) -> Result<i64, AppError> {
+/// Adds a job to the queue, and returns the UUID for its page. Call [`AppState::new_job`]'s `notify_one` once it is committed.
+pub async fn add(conn: &mut AsyncPgConnection, job: &Job) -> Result<Uuid, AppError> {
     let payload = serde_json::to_value(job).context("failed to store a job")?;
     Ok(diesel::insert_into(jobs::table)
         .values(jobs::payload.eq(payload))
-        .returning(jobs::id)
+        .returning(jobs::uuid)
         .get_result(conn)
         .await?)
 }
 
-pub async fn status(conn: &mut AsyncPgConnection, id: i64) -> Result<Status, AppError> {
+pub async fn status(conn: &mut AsyncPgConnection, uuid: Uuid) -> Result<Status, AppError> {
     jobs::table
-        .find(id)
+        .filter(jobs::uuid.eq(uuid))
         .select(Status::as_select())
         .first(conn)
         .await

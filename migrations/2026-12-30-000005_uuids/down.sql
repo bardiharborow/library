@@ -1,0 +1,10 @@
+ALTER TABLE works DROP COLUMN uuid;
+ALTER TABLE instances DROP COLUMN uuid;
+ALTER TABLE agents DROP COLUMN uuid;
+ALTER TABLE subjects DROP COLUMN uuid;
+ALTER TABLE items DROP COLUMN uuid;
+ALTER TABLE loans DROP COLUMN uuid;
+ALTER TABLE holds DROP COLUMN uuid;
+ALTER TABLE digital_files DROP COLUMN uuid;
+ALTER TABLE jobs DROP COLUMN uuid;
+ALTER TABLE app_passwords DROP COLUMN uuid;

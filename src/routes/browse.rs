@@ -14,8 +14,9 @@ use diesel::prelude::*;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde::Deserialize;
 use time::Date;
+use uuid::Uuid;
 
-use super::pages;
+use super::{ids::Table, pages};
 use crate::{
     AppError, AppState,
     auth::User,
@@ -118,13 +119,13 @@ async fn agent(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
     Query(search): Query<Search>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let (name, uri) = agents::table
-        .find(id)
-        .select((agents::name, agents::uri))
+    let (id, name, uri) = agents::table
+        .filter(agents::uuid.eq(uuid))
+        .select((agents::id, agents::name, agents::uri))
         .first(&mut conn)
         .await
         .optional()?
@@ -138,13 +139,13 @@ async fn subject(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
     Query(search): Query<Search>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let (name, uri) = subjects::table
-        .find(id)
-        .select((subjects::term, subjects::uri))
+    let (id, name, uri) = subjects::table
+        .filter(subjects::uuid.eq(uuid))
+        .select((subjects::id, subjects::term, subjects::uri))
         .first(&mut conn)
         .await
         .optional()?
@@ -159,7 +160,9 @@ async fn subject(
 struct WorkPage {
     user: Option<User>,
     librarian: bool,
-    work_id: i64,
+    /// Whether there is a bucket to upload files to
+    has_bucket: bool,
+    uuid: Uuid,
     /// The first instance's, for the fields that describe the work
     record: Record,
     contributors: Vec<Link>,
@@ -169,7 +172,7 @@ struct WorkPage {
 }
 
 struct Link {
-    id: i64,
+    uuid: Uuid,
     name: String,
     note: String,
 }
@@ -187,7 +190,7 @@ struct Copy {
 }
 
 struct File {
-    id: i64,
+    uuid: Uuid,
     format: String,
     size: String,
 }
@@ -209,19 +212,20 @@ async fn work(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
     let conn = &mut *conn;
     let ids: Vec<i64> = instances::table
         .inner_join(works::table)
-        .filter(works::id.eq(id))
+        .filter(works::uuid.eq(uuid))
         .order(instances::id)
         .select(instances::id)
         .load(conn)
         .await?;
     let stored = store::load_many(conn, &ids).await?;
-    let record = stored.first().ok_or(AppError::NotFound)?.record.clone();
+    let first = stored.first().ok_or(AppError::NotFound)?;
+    let (id, record) = (first.work_id, first.record.clone());
     let mut copies = copies(conn, &ids, &user).await?;
     let mut files = digital(conn, &ids).await?;
     let holds: Vec<i64> = holds::table
@@ -261,8 +265,9 @@ async fn work(
         .collect();
     pages::render(&WorkPage {
         librarian: user.librarian,
+        has_bucket: state.files.is_some(),
         user: Some(user),
-        work_id: id,
+        uuid,
         contributors: contributor_links(conn, id).await?,
         subjects: subject_links(conn, id).await?,
         language_tag: language::to_tag(&record.language).to_owned(),
@@ -276,17 +281,17 @@ async fn contributor_links(
     work_id: i64,
 ) -> Result<Vec<Link>, AppError> {
     use crate::{catalogue::record::ROLES, schema::contributions};
-    let rows: Vec<(i64, String, String)> = contributions::table
+    let rows: Vec<(Uuid, String, String)> = contributions::table
         .inner_join(agents::table)
         .filter(contributions::work_id.eq(work_id))
         .order(contributions::id)
-        .select((agents::id, agents::name, contributions::role))
+        .select((agents::uuid, agents::name, contributions::role))
         .load(conn)
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, role)| Link {
-            id,
+        .map(|(uuid, name, role)| Link {
+            uuid,
             name,
             note: label(ROLES, &role).to_owned(),
         })
@@ -295,16 +300,16 @@ async fn contributor_links(
 
 async fn subject_links(conn: &mut AsyncPgConnection, work_id: i64) -> Result<Vec<Link>, AppError> {
     use crate::schema::work_subjects;
-    let rows: Vec<(i64, String, String)> = work_subjects::table
+    let rows: Vec<(Uuid, String, String)> = work_subjects::table
         .inner_join(subjects::table)
         .filter(work_subjects::work_id.eq(work_id))
         .order(work_subjects::id)
-        .select((subjects::id, subjects::term, subjects::scheme))
+        .select((subjects::uuid, subjects::term, subjects::scheme))
         .load(conn)
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, note)| Link { id, name, note })
+        .map(|(uuid, name, note)| Link { uuid, name, note })
         .collect())
 }
 
@@ -359,22 +364,22 @@ async fn digital(
     conn: &mut AsyncPgConnection,
     instance_ids: &[i64],
 ) -> Result<HashMap<i64, Vec<File>>, AppError> {
-    let rows: Vec<(i64, i64, String, i64)> = digital_files::table
+    let rows: Vec<(i64, Uuid, String, i64)> = digital_files::table
         .filter(digital_files::instance_id.eq_any(instance_ids))
         .filter(digital_files::present)
         .order(digital_files::id)
         .select((
             digital_files::instance_id.assume_not_null(),
-            digital_files::id,
+            digital_files::uuid,
             digital_files::object_key,
             digital_files::size,
         ))
         .load(conn)
         .await?;
     let mut files: HashMap<i64, Vec<File>> = HashMap::new();
-    for (instance_id, id, key, size) in rows {
+    for (instance_id, uuid, key, size) in rows {
         files.entry(instance_id).or_default().push(File {
-            id,
+            uuid,
             format: key
                 .rsplit_once('.')
                 .map_or("file", |(_, extension)| extension)
@@ -398,9 +403,10 @@ async fn marcxml(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
+    let id = Table::Instances.id(&mut conn, uuid).await?;
     let stored = store::load(&mut conn, id, false).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/marcxml+xml".to_owned()),

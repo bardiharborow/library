@@ -11,8 +11,9 @@ use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use serde::Deserialize;
 use time::Date;
+use uuid::Uuid;
 
-use super::pages;
+use super::{ids::Table, pages};
 use crate::{
     AppError, AppState, Config,
     auth::{self, User},
@@ -39,15 +40,15 @@ struct AccountPage {
     user: Option<User>,
     loans: Vec<Loan>,
     holds: Vec<Hold>,
-    passwords: Vec<(i64, String)>,
+    passwords: Vec<(Uuid, String)>,
     /// Only shown once, right after it was made
     new_password: String,
     opds_url: String,
 }
 
 struct Loan {
-    id: i64,
-    work_id: i64,
+    uuid: Uuid,
+    work: Uuid,
     title: String,
     due: Date,
     late: bool,
@@ -55,8 +56,8 @@ struct Loan {
 }
 
 struct Hold {
-    id: i64,
-    work_id: i64,
+    uuid: Uuid,
+    work: Uuid,
     title: String,
     pickup_by: Option<Date>,
 }
@@ -68,40 +69,40 @@ async fn page(
     new_password: String,
 ) -> Result<Response, AppError> {
     let today = circulation::today();
-    let on_loan: Vec<(i64, i64, String, Date, i32)> = loans::table
+    let on_loan: Vec<(Uuid, Uuid, String, Date, i32)> = loans::table
         .inner_join(items::table.inner_join(instances::table.inner_join(works::table)))
         .filter(loans::user_id.eq(user.id))
         .filter(loans::returned_on.is_null())
         .order((loans::due_on, loans::id))
         .select((
-            loans::id,
-            works::id,
+            loans::uuid,
+            works::uuid,
             works::title,
             loans::due_on,
             loans::renewals,
         ))
         .load(conn)
         .await?;
-    let waiting: Vec<(i64, i64, String, Option<Date>)> = holds::table
+    let waiting: Vec<(Uuid, Uuid, String, Option<Date>)> = holds::table
         .inner_join(instances::table.inner_join(works::table))
         .filter(holds::user_id.eq(user.id))
         .order(holds::id)
-        .select((holds::id, works::id, works::title, holds::pickup_by))
+        .select((holds::uuid, works::uuid, works::title, holds::pickup_by))
         .load(conn)
         .await?;
     let passwords = app_passwords::table
         .filter(app_passwords::user_id.eq(user.id))
         .order(app_passwords::id)
-        .select((app_passwords::id, app_passwords::label))
+        .select((app_passwords::uuid, app_passwords::label))
         .load(conn)
         .await?;
     pages::render(&AccountPage {
         user: Some(user),
         loans: on_loan
             .into_iter()
-            .map(|(id, work_id, title, due, renewals)| Loan {
-                id,
-                work_id,
+            .map(|(uuid, work, title, due, renewals)| Loan {
+                uuid,
+                work,
                 title,
                 due,
                 late: due < today,
@@ -110,9 +111,9 @@ async fn page(
             .collect(),
         holds: waiting
             .into_iter()
-            .map(|(id, work_id, title, pickup_by)| Hold {
-                id,
-                work_id,
+            .map(|(uuid, work, title, pickup_by)| Hold {
+                uuid,
+                work,
                 title,
                 pickup_by,
             })
@@ -166,11 +167,11 @@ async fn delete_password(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
     let own = app_passwords::table
-        .find(id)
+        .filter(app_passwords::uuid.eq(uuid))
         .filter(app_passwords::user_id.eq(user.id));
     if diesel::delete(own).execute(&mut conn).await? == 0 {
         return Err(AppError::NotFound);
@@ -182,9 +183,10 @@ async fn renew(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
+    let id = Table::Loans.id(&mut conn, uuid).await?;
     conn.transaction(async |conn| {
         circulation::renew(conn, &state.config, id, user.id, circulation::today()).await
     })
@@ -196,9 +198,10 @@ async fn place_hold(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
+    let id = Table::Instances.id(&mut conn, uuid).await?;
     conn.transaction(async |conn| {
         circulation::place_hold(conn, &state.config, id, user.id, circulation::today()).await
     })
@@ -210,9 +213,10 @@ async fn cancel_hold(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(id): Path<i64>,
+    Path(uuid): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
+    let id = Table::Holds.id(&mut conn, uuid).await?;
     conn.transaction(async |conn| {
         circulation::cancel_hold(conn, &state.config, id, user.id, circulation::today()).await
     })

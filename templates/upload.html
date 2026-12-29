@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Upload a file{% endblock %}
+{% block main %}
+<h1>Upload a file</h1>
+{% if let Some((title, number)) = edition %}<p>For {{ title }}, edition number {{ number }}. Members can download the file as soon as it is uploaded.</p>
+{% else %}<p>An EPUB with the ISBN of one edition is added to it. Other files wait for review under <a href="/files">Files</a>.</p>{% endif %}
+<form method="post" action="{{ form.action }}" enctype="multipart/form-data">
+  {% for (name, value) in form.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+  {% endfor %}
+  <div class="field"><label for="file">E-book or audiobook, up to 5 GB</label><input type="file" id="file" name="file" accept="{{ accept }}" aria-describedby="file-hint" required><p class="hint" id="file-hint">Keep this page open until the upload finishes. If the page has been open for an hour, reload it first.</p></div>
+  <button>Upload</button>
+</form>
+{% endblock %}

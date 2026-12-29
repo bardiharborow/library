@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use diesel::{dsl::sql, prelude::*, sql_query, sql_types};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{Candidate, Contributor, Field, Identifier, Record, Subject, record};
 use crate::{
@@ -28,6 +29,9 @@ pub type Sources = BTreeMap<String, String>;
 pub struct Stored {
     pub instance_id: i64,
     pub work_id: i64,
+    /// For links
+    pub instance_uuid: Uuid,
+    pub work_uuid: Uuid,
     pub record: Record,
     pub sources: Sources,
 }
@@ -155,6 +159,7 @@ pub async fn update(conn: &mut AsyncPgConnection, stored: &Stored) -> Result<(),
         work_id,
         record,
         sources,
+        ..
     } = stored;
     diesel::update(works::table.find(work_id))
         .set((
@@ -199,13 +204,18 @@ pub async fn load(
 
 /// Loads instances in the order given, leaving out any that don't exist.
 pub async fn load_many(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<Vec<Stored>, AppError> {
-    let rows: Vec<(InstanceRow, WorkRow)> = instances::table
+    let rows: Vec<(InstanceRow, Uuid, WorkRow, Uuid)> = instances::table
         .inner_join(works::table)
         .filter(instances::id.eq_any(ids))
-        .select((InstanceRow::as_select(), WorkRow::as_select()))
+        .select((
+            InstanceRow::as_select(),
+            instances::uuid,
+            WorkRow::as_select(),
+            works::uuid,
+        ))
         .load(conn)
         .await?;
-    let work_ids: Vec<i64> = rows.iter().map(|(_, work)| work.id).collect();
+    let work_ids: Vec<i64> = rows.iter().map(|(_, _, work, _)| work.id).collect();
     let contributors = contributors(conn, &work_ids).await?;
     let mut subjects: HashMap<i64, Vec<Subject>> = HashMap::new();
     for (work_id, scheme, term, uri) in work_subjects::table
@@ -246,7 +256,7 @@ pub async fn load_many(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<Vec<
 
     let mut stored: Vec<Stored> = rows
         .into_iter()
-        .map(|(instance, work)| {
+        .map(|(instance, instance_uuid, work, work_uuid)| {
             let mut sources = Sources::new();
             for value in [work.sources, instance.sources] {
                 sources.extend(serde_json::from_value::<Sources>(value).unwrap_or_default());
@@ -254,6 +264,8 @@ pub async fn load_many(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<Vec<
             Stored {
                 instance_id: instance.id,
                 work_id: work.id,
+                instance_uuid,
+                work_uuid,
                 sources,
                 record: Record {
                     title: work.title,
@@ -538,7 +550,7 @@ pub enum Filter {
 /// A line in a list of works.
 #[derive(Debug, Clone)]
 pub struct Summary {
-    pub id: i64,
+    pub uuid: Uuid,
     pub title: String,
     pub subtitle: String,
     pub contributors: Vec<Contributor>,
@@ -561,6 +573,8 @@ pub async fn list(
     struct Row {
         #[diesel(sql_type = sql_types::BigInt)]
         id: i64,
+        #[diesel(sql_type = sql_types::Uuid)]
+        uuid: Uuid,
         #[diesel(sql_type = sql_types::Text)]
         title: String,
         #[diesel(sql_type = sql_types::Text)]
@@ -597,7 +611,7 @@ pub async fn list(
     };
     let offset = page.max(1).saturating_sub(1).saturating_mul(PAGE_SIZE);
     let rows: Vec<Row> = sql_query(format!(
-        "SELECT id, title, subtitle, count(*) OVER () AS total FROM works
+        "SELECT id, uuid, title, subtitle, count(*) OVER () AS total FROM works
         WHERE {condition} ORDER BY {order} LIMIT {PAGE_SIZE} OFFSET $3"
     ))
     .bind::<sql_types::Text, _>(text)
@@ -614,7 +628,7 @@ pub async fn list(
             .into_iter()
             .map(|row| Summary {
                 contributors: contributors.remove(&row.id).unwrap_or_default(),
-                id: row.id,
+                uuid: row.uuid,
                 title: row.title,
                 subtitle: row.subtitle,
             })

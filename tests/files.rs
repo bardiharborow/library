@@ -11,6 +11,7 @@ use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use object_store::{ObjectStoreExt, aws::AmazonS3Builder, memory::InMemory, path::Path};
 use serde_json::Value;
+use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 
 use common::{Client, Page, send, sign_in, test_config, test_state};
@@ -54,6 +55,7 @@ async fn with_bucket() -> (AppState, Arc<InMemory>) {
     state.files = Some(Files {
         store: Arc::<InMemory>::clone(&store),
         signer: Arc::new(signer),
+        bucket: "books".to_owned(),
         prefix: Path::from("library"),
     });
     (state, store)
@@ -71,11 +73,11 @@ async fn scan(client: &Client, state: &AppState) -> Page {
     client.get(page.location()).await
 }
 
-async fn file_id(state: &AppState, key: &str) -> i64 {
+async fn file_id(state: &AppState, key: &str) -> Uuid {
     let mut conn = state.db.get().await.unwrap();
     digital_files::table
         .filter(digital_files::object_key.eq(key))
-        .select(digital_files::id)
+        .select(digital_files::uuid)
         .first(&mut conn)
         .await
         .unwrap()
@@ -222,6 +224,119 @@ async fn downloads_use_links_that_expire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn browsers_upload_straight_to_the_bucket() {
+    let (state, store) = with_bucket().await;
+    let client = sign_in(&state, "ada", true).await;
+    let field = |page: &Page, name: &str| {
+        let start = format!("name=\"{name}\" value=\"");
+        let (_, rest) = page.body.split_once(&start).unwrap();
+        rest.split('"').next().unwrap().to_owned()
+    };
+
+    let page = client.get("/files/upload").await;
+    let bucket = "https://s3.eu-west-1.amazonaws.com";
+    page.assert_contains(&format!("action=\"{bucket}/books\""));
+    page.assert_contains("accept=\".epub,.pdf,");
+    let policy = page.headers[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(
+        policy.contains(&format!("form-action 'self' {bucket}")),
+        "{policy}"
+    );
+    assert_eq!(
+        field(&page, "success_action_redirect"),
+        "http://library.test/files/uploaded"
+    );
+    let key = field(&page, "key");
+    assert!(key.starts_with("library/uploads/"), "{key}");
+    let again = client.get("/files/upload").await;
+    assert_ne!(field(&again, "key"), key, "uploads could replace others");
+
+    // What the bucket does next.
+    let key = key.replace("${filename}", "emma.epub");
+    put(&store, &key, epub("Emma", "9780141439518")).await;
+    let page = client
+        .get(&format!("/files/uploaded?bucket=books&key={key}&etag=x"))
+        .await;
+    assert!(jobs::run_next(&state).await.unwrap());
+    let page = client.get(page.location()).await;
+    page.assert_contains("Found 1 new, 0 changed and 0 missing files.");
+    client.get("/files").await.assert_contains("Inside: Emma");
+
+    let page = client.get("/files/uploaded?key=library/a.docx").await;
+    assert_eq!(page.status, StatusCode::UNPROCESSABLE_ENTITY);
+    page.assert_contains(".epub, .pdf");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_are_uploaded_for_an_edition() {
+    let (state, store) = with_bucket().await;
+    let client = sign_in(&state, "ada", true).await;
+    let work = add_book(&client, "Emma", "9780141439518").await;
+    let other = add_book(&client, "Persuasion", "9780804429573").await;
+    let page = client.get(&work).await;
+    let (_, rest) = page.body.split_once("/files/upload?instance=").unwrap();
+    let id = rest.split('"').next().unwrap().to_owned();
+    let member = sign_in(&state, "bob", false).await;
+    assert!(!member.get(&work).await.body.contains("/files/upload"));
+
+    let page = client.get(&format!("/files/upload?instance={id}")).await;
+    page.assert_contains("For Emma, edition number ");
+    let folder = format!("library/uploads/edition-{id}/");
+    page.assert_contains(&format!("name=\"key\" value=\"{folder}"));
+    let page = client
+        .get("/files/upload?instance=00000000-0000-0000-0000-000000000000")
+        .await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
+
+    // The choice counts, not the ISBN inside.
+    put(
+        &store,
+        &format!("{folder}a/x.epub"),
+        epub("Persuasion", "9780804429573"),
+    )
+    .await;
+    let page = client
+        .get(&format!("/files/uploaded?key={folder}a/x.epub"))
+        .await;
+    assert_eq!(page.location(), work);
+    client.get(&work).await.assert_contains("EPUB, ");
+    assert!(!client.get(&other).await.body.contains("EPUB, "));
+
+    // A scan does the same if the browser never comes back, and doesn't find the first one again.
+    put(&store, &format!("{folder}b/y.pdf"), b"%PDF".to_vec()).await;
+    let page = scan(&client, &state).await;
+    page.assert_contains("Found 1 new, 0 changed and 0 missing files.");
+    client.get(&work).await.assert_contains("PDF, ");
+
+    // Links from elsewhere can't add other files to an edition.
+    for key in [
+        "library/secret.pdf".to_owned(),
+        format!("private/uploads/edition-{id}/a/secret.pdf"),
+        format!("library/uploads/edition-{id}.pdf"),
+        format!("library/other/edition-{id}/a/secret.pdf"),
+        format!("{folder}a/missing.pdf"),
+    ] {
+        if !key.contains("missing") {
+            put(&store, &key, vec![1]).await;
+        }
+        let page = client.get(&format!("/files/uploaded?key={key}")).await;
+        assert!(page.location().starts_with("/jobs/"), "{key}");
+        assert!(jobs::run_next(&state).await.unwrap());
+    }
+    let page = client.get(&work).await;
+    assert_eq!(page.body.matches("PDF, ").count(), 1);
+
+    // Files for an edition that is gone wait for review.
+    let gone = "library/uploads/edition-00000000-0000-0000-0000-000000000000/a/z.pdf";
+    put(&store, gone, vec![1]).await;
+    let page = client.get(&format!("/files/uploaded?key={gone}")).await;
+    assert_eq!(page.location(), "/files");
+    client.get("/files").await.assert_contains(gone);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bucket_is_optional() {
     let state = test_state(test_config()).await;
     let client = sign_in(&state, "ada", true).await;
@@ -231,6 +346,10 @@ async fn a_bucket_is_optional() {
         .assert_contains("No bucket is set up");
     let page = client.post("/files/scan", &[]).await;
     assert_eq!(page.status, StatusCode::CONFLICT);
+    let page = client.get("/files/upload").await;
+    assert_eq!(page.status, StatusCode::CONFLICT);
+    let work = add_book(&client, "Emma", "9780141439518").await;
+    assert!(!client.get(&work).await.body.contains("/files/upload"));
 }
 
 async fn opds(state: &AppState, path: &str, password: &str) -> Page {

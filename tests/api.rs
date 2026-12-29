@@ -127,7 +127,7 @@ async fn pool_and_request_timeouts_return_json() {
     let _held = pool.get().await.unwrap();
     let app = router(AppState::new(config.clone(), pool.clone()).unwrap());
     assert_error(
-        get_with_session(&app, "/agents/1").await,
+        get_with_session(&app, "/agents/00000000-0000-0000-0000-000000000000").await,
         StatusCode::SERVICE_UNAVAILABLE,
         "service unavailable",
     )
@@ -135,7 +135,7 @@ async fn pool_and_request_timeouts_return_json() {
     config.request_timeout = Duration::from_millis(30);
     let app = router(AppState::new(config, pool.clone()).unwrap());
     assert_error(
-        get_with_session(&app, "/agents/1").await,
+        get_with_session(&app, "/agents/00000000-0000-0000-0000-000000000000").await,
         StatusCode::SERVICE_UNAVAILABLE,
         "request timed out",
     )
@@ -167,7 +167,8 @@ async fn statement_budget_shrinks_after_waiting_and_resets_on_checkout() {
     held.batch_execute(
         "CREATE TEMP VIEW agents AS
              SELECT 1::bigint AS id, 'person' AS kind,
-                 'budget ' || setting AS name, ''::text AS uri
+                 'budget ' || setting AS name, ''::text AS uri,
+                 '00000000-0000-0000-0000-000000000000'::uuid AS uuid
              FROM pg_settings WHERE name = 'statement_timeout';
          CREATE TEMP VIEW users AS SELECT 1::bigint AS id, ''::text AS name, ''::text AS email,
              false AS librarian;
@@ -179,7 +180,7 @@ async fn statement_budget_shrinks_after_waiting_and_resets_on_checkout() {
     let app = router(AppState::new(config, pool.clone()).unwrap());
     let (response, ()) = tokio::join!(
         biased;
-        get_with_session(&app, "/agents/1"),
+        get_with_session(&app, "/agents/00000000-0000-0000-0000-000000000000"),
         async {
             tokio::time::sleep(Duration::from_millis(150)).await;
             drop(held);

@@ -3,7 +3,7 @@
 <table>
   <caption id="{{ id }}">{{ caption }}</caption>
   <thead><tr><th scope="col">Title</th><th scope="col">Barcode</th><th scope="col">Member</th><th scope="col">{{ date }}</th></tr></thead>
-  <tbody>{% for row in rows %}<tr><th scope="row"><a href="/works/{{ row.work_id }}">{{ row.title }}</a></th><td>{{ row.barcode }}</td><td>{{ row.member }}</td><td>{{ row.date }}{% if row.late %} <strong>late</strong>{% endif %}</td></tr>{% endfor %}</tbody>
+  <tbody>{% for row in rows %}<tr><th scope="row"><a href="/works/{{ row.work }}">{{ row.title }}</a></th><td>{{ row.barcode }}</td><td>{{ row.member }}</td><td>{{ row.date }}{% if row.late %} <strong>late</strong>{% endif %}</td></tr>{% endfor %}</tbody>
 </table>
 </div>
 {% endmacro %}

@@ -377,7 +377,9 @@ async fn the_pages_work_together() {
     let ada = sign_in(&state, "ada", false).await;
     let emma = {
         let mut conn = state.db.get().await.unwrap();
-        stock(&mut conn, &state, &[]).await
+        let id = stock(&mut conn, &state, &[]).await;
+        let uuid = instances::table.find(id).select(instances::uuid);
+        uuid.first::<uuid::Uuid>(&mut conn).await.unwrap()
     };
     let form = [
         ("barcode", " 42 "),

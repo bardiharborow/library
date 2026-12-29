@@ -21,8 +21,9 @@ use axum::{
 };
 use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
+use uuid::Uuid;
 
-use common::{Client, ORIGIN, Page, last_id, sign_in, test_config, test_state};
+use common::{Client, ORIGIN, Page, last_id, last_instance, sign_in, test_config, test_state};
 
 const LOC: &str = include_str!("data/loc-sru.xml");
 
@@ -32,13 +33,12 @@ fn book<'a>(title: &'a str, more: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a st
     form
 }
 
-/// Adds a work by hand. Returns the IDs of the work and its instance.
-async fn add(client: &Client, form: &[(&str, &str)]) -> (i64, i64) {
+/// Adds a work by hand. Returns the UUIDs of the work and its instance.
+async fn add(client: &Client, form: &[(&str, &str)]) -> (Uuid, Uuid) {
     let page = client.post("/instances/new", form).await;
     let work = last_id(page.location());
     let page = client.get(&format!("/works/{work}")).await;
-    let (_, rest) = page.body.rsplit_once("<dt>Number</dt><dd>").unwrap();
-    (work, rest.split('<').next().unwrap().parse().unwrap())
+    (work, last_instance(&page))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -164,7 +164,12 @@ async fn editions_share_a_work() {
         .await
         .assert_contains("Nothing matches");
 
-    let page = client.post("/instances/new?work=0", &[]).await;
+    let page = client
+        .post(
+            "/instances/new?work=00000000-0000-0000-0000-000000000000",
+            &[],
+        )
+        .await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
 }
 
@@ -220,8 +225,7 @@ async fn marcxml_is_imported_once_and_exported() {
     let (_, rest) = page.body.split_once("href=\"/works/").unwrap();
     let work = rest.split('"').next().unwrap();
     let page = client.get(&format!("/works/{work}")).await;
-    let (_, rest) = page.body.split_once("<dt>Number</dt><dd>").unwrap();
-    let instance = rest.split('<').next().unwrap();
+    let instance = last_instance(&page);
 
     let page = client.get(&format!("/instances/{instance}/marcxml")).await;
     assert_eq!(
@@ -364,8 +368,7 @@ async fn values_are_picked_from_several_sources() {
     page.assert_contains("Pride and Prejudice</h1>");
     page.assert_contains("Jones, Vivien, 1952-");
     assert!(!page.body.contains("PR4034"));
-    let (_, rest) = page.body.split_once("<dt>Number</dt><dd>").unwrap();
-    let instance = rest.split('<').next().unwrap();
+    let instance = last_instance(&page);
     let page = client.get(&format!("/instances/{instance}/edit")).await;
     page.assert_contains("From: Open Library");
     page.assert_contains("From: Library of Congress");
@@ -473,7 +476,7 @@ async fn interrupted_jobs_are_retried_a_few_times() {
     };
     let interrupted = async |attempts: i32| {
         let mut conn = state.db.get().await.unwrap();
-        diesel::update(jobs_table::table.find(id))
+        diesel::update(jobs_table::table.filter(jobs_table::uuid.eq(id)))
             .set((
                 jobs_table::state.eq("running"),
                 jobs_table::attempts.eq(attempts),
@@ -503,13 +506,78 @@ async fn pages_run_no_scripts() {
         let page = client.get(path).await;
         let policy = page.headers["content-security-policy"].to_str().unwrap();
         assert!(policy.starts_with("default-src 'none'; style-src 'self'; form-action 'self'"));
+        assert!(policy.contains("img-src 'self'"));
+        page.assert_contains("<link rel=\"icon\" href=\"/icon.svg\"");
         assert!(!page.body.contains("<script"), "{path}");
         assert_eq!(page.headers[header::CACHE_CONTROL], "no-store");
         assert!(page.headers.contains_key("x-request-id"));
     }
+    let page = client.get("/icon.svg").await;
+    assert_eq!(page.headers[header::CONTENT_TYPE], "image/svg+xml");
+    page.assert_contains("<svg");
     let page = client.get("/style.css").await;
     assert_eq!(
         page.headers[header::CONTENT_TYPE],
         "text/css; charset=utf-8"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn links_have_no_database_ids() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let form = book(
+        "Emma",
+        &[
+            ("contributors", "Austen, Jane | aut"),
+            ("subjects", "England | lcsh"),
+        ],
+    );
+    let (work, instance) = add(&client, &form).await;
+    let copy = [
+        ("barcode", "42"),
+        ("call_number", ""),
+        ("location", ""),
+        ("status", "available"),
+    ];
+    let items = format!("/instances/{instance}/items");
+    client.post(&items, &copy).await;
+    let hold = format!("/instances/{instance}/hold");
+    client.post(&hold, &[]).await;
+
+    let mut waiting = vec!["/".to_owned(), "/account".to_owned(), "/desk".to_owned()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(path) = waiting.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let numbers = path
+            .split(['/', '='])
+            .filter(|part| part.parse::<i64>().is_ok());
+        assert_eq!(numbers.count(), 0, "{path}");
+        let page = client.get(&path).await;
+        // The rest are only for forms.
+        assert!(
+            page.status == StatusCode::OK || page.status == StatusCode::METHOD_NOT_ALLOWED,
+            "{path} {}",
+            page.status
+        );
+        for attribute in ["href=\"/", "action=\"/"] {
+            for rest in page.body.split(attribute).skip(1) {
+                waiting.push(format!("/{}", rest.split('"').next().unwrap()));
+            }
+        }
+    }
+    for kind in ["agents", "subjects", "items", "holds"] {
+        let start = format!("/{kind}/");
+        assert!(seen.iter().any(|path| path.starts_with(&start)), "{kind}");
+    }
+
+    client
+        .get(&format!("/works/{work}"))
+        .await
+        .assert_contains("Emma");
+    for path in ["/works/1", "/works/x", &format!("/works/{instance}")] {
+        assert_eq!(client.get(path).await.status, StatusCode::NOT_FOUND);
+    }
 }

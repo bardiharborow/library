@@ -26,6 +26,7 @@ use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl, pooled_conne
 use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 /// An app whose database changes are rolled back when it is dropped.
 ///
@@ -193,9 +194,15 @@ impl Page {
     }
 }
 
-/// The number at the end of a path, such as `/works/1`.
-pub fn last_id(path: &str) -> i64 {
+/// The UUID at the end of a path, such as a work's.
+pub fn last_id(path: &str) -> Uuid {
     path.rsplit('/').next().unwrap().parse().unwrap()
+}
+
+/// The UUID of the last instance on a work's page.
+pub fn last_instance(page: &Page) -> Uuid {
+    let (rest, _) = page.body.rsplit_once("/marcxml\"").unwrap();
+    last_id(rest)
 }
 
 pub async fn json_body(response: Response<Body>) -> Value {

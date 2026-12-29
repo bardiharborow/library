@@ -11,6 +11,7 @@ use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use serde::Deserialize;
 use time::Date;
+use uuid::Uuid;
 
 use super::pages;
 use crate::{
@@ -43,7 +44,7 @@ struct DeskPage {
 }
 
 struct Row {
-    work_id: i64,
+    work: Uuid,
     title: String,
     barcode: String,
     member: String,
@@ -64,8 +65,8 @@ async fn page(
         Err(error) => return Err(error),
     };
     let today = circulation::today();
-    let row = |(work_id, title, barcode, member, date): (i64, String, String, String, Date)| Row {
-        work_id,
+    let row = |(work, title, barcode, member, date): (Uuid, String, String, String, Date)| Row {
+        work,
         title,
         barcode,
         member,
@@ -78,7 +79,7 @@ async fn page(
         .inner_join(instances::table.inner_join(works::table))
         .order((holds::pickup_by, holds::id))
         .select((
-            works::id,
+            works::uuid,
             works::title,
             items::barcode,
             users::name,
@@ -92,7 +93,7 @@ async fn page(
         .filter(loans::returned_on.is_null())
         .order((loans::due_on, loans::id))
         .select((
-            works::id,
+            works::uuid,
             works::title,
             items::barcode,
             users::name,

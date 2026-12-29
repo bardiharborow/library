@@ -7,7 +7,7 @@ A self-hosted library catalogue for physical and digital books, built with
 - Descriptions come from the Library of Congress, Open Library, MARCXML files and the EPUBs
   themselves. You choose what to keep, field by field.
 - Physical copies can be lent, returned, renewed and put on hold.
-- Digital files stay in an S3 bucket, which the app only reads.
+- Digital files stay in an S3 bucket. Uploads and downloads go straight to it, not through the app.
 - E-reader apps can browse and download through OPDS 2.0.
 
 ## Start
@@ -19,7 +19,8 @@ cargo run
 ```
 
 Open <http://localhost:3000>, and sign in as `librarian@example.com` or `member@example.com`, with the
-password `password`. To add a book to the development bucket, upload it, then choose "Files" and scan:
+password `password`. To add a book, choose "Files", then "Upload a file". You can also add it to
+the development bucket yourself, then choose "Files" and scan:
 
 ```sh
 curl -T book.epub --aws-sigv4 aws:amz:us-east-1:s3 -u library:library-secret \
@@ -76,10 +77,21 @@ There are no fines and no reminders.
 ## Digital files
 
 Set `S3_BUCKET`, and the usual `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION`. For other
-S3-compatible services, also set `AWS_ENDPOINT_URL`. The app only needs `s3:ListBucket` and
-`s3:GetObject`.
+S3-compatible services, also set `AWS_ENDPOINT_URL`. The app needs `s3:ListBucket` and
+`s3:GetObject`, and `s3:PutObject` for uploads.
 
-Files are found when a librarian starts a scan. EPUB, PDF and other e-book and audiobook formats are
+Librarians can upload files of up to 5 GB under "Files". The app signs a form, and the browser sends it
+to the bucket, which then sends the browser back to start a scan. The bucket needs no CORS settings, but
+the service must support [`POST` uploads](https://docs.aws.amazon.com/AmazonS3/latest/API/RESTObjectPOST.html).
+Cloudflare R2 doesn't, so add files there in another way. Uploads go to a new folder under `uploads/`
+each time, so they never replace a file. If the bucket refuses one, the browser shows the bucket's own
+error.
+
+A file can also be uploaded for one edition, from its work's page. It is then added to that edition
+whatever its type or ISBN. The folder has the edition's UUID, `uploads/edition-<uuid>/`, so a scan
+adds the file too if the browser never came back.
+
+Files are also found when a librarian starts a scan. EPUB, PDF and other e-book and audiobook formats are
 listed. An EPUB with the ISBN of one instance is added to it, and others wait for review under "Files".
 Files that are gone from the bucket are hidden, not deleted from the catalogue.
 
@@ -107,6 +119,9 @@ diesel migration run                  # also regenerates src/schema.rs
 Use a dedicated test database. Tests apply pending migrations and normally roll back their
 changes. The test of concurrent loans commits its data and deletes it afterward. No test needs the
 network: they use saved responses and stand-ins for the other services.
+
+URLs use the tables' `uuid` columns, never `id`, which would tell how many records there are.
+`src/routes/ids.rs` translates them.
 
 The first migration creates the `unaccent` extension, which comes with Postgres. The user needs the
 `CREATE` privilege on the database.
@@ -175,7 +190,7 @@ setting its own.
 
 | Header | Default | When to change it |
 | --- | --- | --- |
-| `Content-Security-Policy` | Blocks everything. Pages allow their own style sheet and forms | A page needs more |
+| `Content-Security-Policy` | Blocks everything. Pages allow their own style sheet, icon and forms, and the upload page the bucket | A page needs more |
 | `X-Content-Type-Options` | `nosniff` | Never |
 | `Cache-Control` | `no-store` | A response is safe to cache |
 | `Cross-Origin-Resource-Policy` | `same-origin` | Other sites embed a response, such as an image |

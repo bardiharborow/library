@@ -18,8 +18,9 @@
 <a href="/works/{{ h.work }}">{{ h.title }}</a> <p>{% if let Some(date) = h.pickup_by %}Ready. Pick it up by {{ date }}.{% else %}Waiting for a copy.{% endif %}</p>
 <form method="post" action="/holds/{{ h.uuid }}/cancel"><button class="quiet" aria-label="Cancel the hold on {{ h.title }}">Cancel</button></form></li>
 {% endfor %}</ul>{% endif %}
-<h2>E-reader apps</h2>
-<p>Add <code>{{ opds_url }}</code> as an OPDS catalogue in your app. Sign in there with any username and an app password.</p>
+<h2>Apps</h2>
+<p>Add <code>{{ opds_url }}</code> as an OPDS catalogue in your e-reader app. Sign in there with any username and an app password.</p>
+<p>AI assistants that support MCP can search the catalogue, and see your loans and holds. Add <code>{{ mcp_url }}</code> as an HTTP server, with an app password as the bearer token.</p>
 {% if !new_password.is_empty() %}
 <div class="notice" role="status"><p>Your new app password is below. It won’t be shown again.</p><p><code>{{ new_password }}</code></p></div>
 {% endif %}

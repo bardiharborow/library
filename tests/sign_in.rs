@@ -474,11 +474,12 @@ const LIBRARIAN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/works/00000000-0000-0000-0000-000000000000/delete"),
 ];
 
-const APP_ROUTES: &[&str] = &[
-    "/opds",
-    "/opds/publications",
-    "/opds/files/00000000-0000-0000-0000-000000000000",
-    "/opds/covers/00000000-0000-0000-0000-000000000000",
+const APP_ROUTES: &[(&str, &str)] = &[
+    ("POST", "/mcp"),
+    ("GET", "/opds"),
+    ("GET", "/opds/publications"),
+    ("GET", "/opds/files/00000000-0000-0000-0000-000000000000"),
+    ("GET", "/opds/covers/00000000-0000-0000-0000-000000000000"),
 ];
 
 const PUBLIC_ROUTES: &[&str] = &[
@@ -526,9 +527,13 @@ async fn every_route_checks_the_role() {
         assert_ne!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
     }
     // A session isn't enough, or another site could make a browser use these.
-    for path in APP_ROUTES {
-        let response = send(&app, request("GET", path, &member.cookie)).await;
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+    for (method, path) in APP_ROUTES {
+        let response = send(&app, request(method, path, &member.cookie)).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
     }
 }
 
@@ -538,8 +543,9 @@ fn every_route_is_listed() {
     let mut listed: Vec<&str> = MEMBER_ROUTES
         .iter()
         .chain(LIBRARIAN_ROUTES)
+        .chain(APP_ROUTES)
         .map(|(_, path)| *path)
-        .chain(APP_ROUTES.iter().chain(PUBLIC_ROUTES).copied())
+        .chain(PUBLIC_ROUTES.iter().copied())
         .collect();
     listed.sort_unstable();
     listed.dedup();

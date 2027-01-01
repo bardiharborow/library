@@ -7,6 +7,7 @@ mod files;
 mod health;
 mod ids;
 mod lookup;
+mod mcp;
 mod opds;
 pub(crate) mod pages;
 mod security_txt;
@@ -72,6 +73,12 @@ pub fn router(state: AppState) -> Router {
             auth::require_app_password,
         ))
         .layer(from_fn_with_state(state.clone(), opds::explain_sign_in));
+    let assistants = mcp::router(&state)
+        .route_layer(from_fn_with_state(
+            state.clone(),
+            auth::require_app_password,
+        ))
+        .layer(from_fn(mcp::explain_sign_in));
 
     Router::new()
         .merge(health::router())
@@ -88,6 +95,8 @@ pub fn router(state: AppState) -> Router {
         .merge(librarians)
         .merge(apps)
         .layer(from_fn_with_state(state.clone(), auth::check_origin))
+        // Not browsers, so they send no origin. It checks that itself.
+        .merge(assistants)
         .fallback(async || AppError::NotFound)
         .method_not_allowed_fallback(async || AppError::MethodNotAllowed)
         .layer(middleware)

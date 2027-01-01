@@ -186,15 +186,15 @@ struct Edition {
     hold: Hold,
 }
 
-struct Copy {
-    item: Item,
-    availability: String,
+pub struct Copy {
+    pub item: Item,
+    pub availability: String,
 }
 
-struct File {
-    uuid: Uuid,
-    format: String,
-    size: String,
+pub struct File {
+    pub uuid: Uuid,
+    pub format: String,
+    pub size: String,
 }
 
 #[derive(PartialEq, Eq)]
@@ -218,14 +218,8 @@ async fn work(
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
     let conn = &mut *conn;
-    let ids: Vec<i64> = instances::table
-        .inner_join(works::table)
-        .filter(works::uuid.eq(uuid))
-        .order(instances::id)
-        .select(instances::id)
-        .load(conn)
-        .await?;
-    let stored = store::load_many(conn, &ids).await?;
+    let stored = editions(conn, uuid).await?;
+    let ids: Vec<i64> = stored.iter().map(|stored| stored.instance_id).collect();
     let first = stored.first().ok_or(AppError::NotFound)?;
     let (id, record) = (first.work_id, first.record.clone());
     let cover = stored.iter().find_map(|stored| stored.cover);
@@ -280,6 +274,18 @@ async fn work(
     })
 }
 
+/// Loads all instances of a work. There are none if the work doesn't exist.
+pub async fn editions(conn: &mut AsyncPgConnection, work: Uuid) -> Result<Vec<Stored>, AppError> {
+    let ids: Vec<i64> = instances::table
+        .inner_join(works::table)
+        .filter(works::uuid.eq(work))
+        .order(instances::id)
+        .select(instances::id)
+        .load(conn)
+        .await?;
+    store::load_many(conn, &ids).await
+}
+
 async fn contributor_links(
     conn: &mut AsyncPgConnection,
     work_id: i64,
@@ -317,7 +323,8 @@ async fn subject_links(conn: &mut AsyncPgConnection, work_id: i64) -> Result<Vec
         .collect())
 }
 
-async fn copies(
+/// The copies of each instance that the user may know about.
+pub async fn copies(
     conn: &mut AsyncPgConnection,
     instance_ids: &[i64],
     user: &User,
@@ -364,7 +371,7 @@ async fn copies(
     Ok(copies)
 }
 
-async fn digital(
+pub async fn digital(
     conn: &mut AsyncPgConnection,
     instance_ids: &[i64],
 ) -> Result<HashMap<i64, Vec<File>>, AppError> {

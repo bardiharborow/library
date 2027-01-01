@@ -10,6 +10,7 @@ A self-hosted library catalogue for physical and digital books, built with
 - Digital files stay in an S3 bucket. Uploads and downloads go straight to it, not through the app.
 - Covers come from e-books, Open Library or your own pictures.
 - E-reader apps can browse and download through OPDS 2.0.
+- AI assistants can search the catalogue through the Model Context Protocol.
 
 ## Start
 
@@ -40,7 +41,7 @@ and lend. They are those whose ID token has `OIDC_LIBRARIAN_VALUE` in the claim
 `OIDC_SCOPES` includes it. The claim can also be `email`, if the provider has verified the address.
 
 Roles are read at sign-in, so a change at the provider takes effect when the session ends, after
-`SESSION_DAYS` at most. App passwords for e-readers don't end with the session. To shut someone
+`SESSION_DAYS` at most. App passwords for e-readers and assistants don't end with the session. To shut someone
 out at once, delete their row in `users`, or their rows in `sessions` and `app_passwords` if they
 have loans. Signing out ends the session here, not at the provider.
 
@@ -131,6 +132,25 @@ endpoint. Every member can download every file, and nothing limits copying.
 
 Add `<PUBLIC_URL>/opds` to an app that supports OPDS 2.0. These apps can't sign in through a provider, so
 create an app password on your account page, and use it with any username. Only digital books are listed.
+
+## AI assistants
+
+Assistants that support the [Model Context Protocol](https://modelcontextprotocol.io) can search the
+catalogue, see which copies and files there are, and list their user's own loans and holds. They can't
+change anything.
+
+Create an app password on your account page, and add `<PUBLIC_URL>/mcp` as a streamable HTTP server with the
+password as a bearer token. In Claude Code, for example:
+
+```sh
+claude mcp add --transport http library <PUBLIC_URL>/mcp --header "Authorization: Bearer <password>"
+```
+
+Assistants that can only sign in through OAuth aren't supported. Whatever an assistant looks up is sent to
+the company that runs it, including loans and holds. Librarians' assistants also see barcodes and withdrawn
+copies.
+
+The tools are in `src/routes/mcp.rs`.
 
 ## Database
 

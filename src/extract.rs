@@ -51,8 +51,26 @@ impl<S: Send + Sync> FromRequest<S> for Upload {
     }
 }
 
-/// A request extension that is set while [`Form`] or [`Upload`] waits for the client to send the body, so that
-/// a timeout can be blamed on the client instead of the server.
+/// A whole request, once the client has sent all of its body.
+#[derive(Debug)]
+pub struct Complete(pub Request);
+
+impl<S: Send + Sync> FromRequest<S> for Complete {
+    type Rejection = AppError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let reading = ReadingBody::of(&request);
+        let (parts, body) = request.into_parts();
+        let request = Request::from_parts(parts.clone(), body);
+        reading.set(true);
+        let body = Bytes::from_request(request, state).await;
+        reading.set(false);
+        Ok(Self(Request::from_parts(parts, body?.into())))
+    }
+}
+
+/// A request extension that is set while [`Form`], [`Upload`] or [`Complete`] waits for the client to
+/// send the body, so that a timeout can be blamed on the client instead of the server.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ReadingBody(Arc<AtomicBool>);
 

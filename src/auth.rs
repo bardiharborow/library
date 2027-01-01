@@ -81,14 +81,14 @@ pub async fn require_librarian(
     }
 }
 
-/// For apps that can't sign in through a browser. Expects an app password over HTTP Basic, with
-/// any username.
+/// For apps that can't sign in through a browser. Expects an app password, either as a bearer token
+/// or over HTTP Basic with any username.
 pub async fn require_app_password(
     State(state): State<AppState>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let credentials = Credentials::from_basic(&request);
+    let credentials = Credentials::from_app(&request);
     let result = async {
         let token_hash = credentials.token_hash()?;
         let mut conn = credentials.connection(&state).await?;
@@ -156,9 +156,9 @@ impl Credentials {
         }
     }
 
-    fn from_basic(request: &Request) -> Self {
+    fn from_app(request: &Request) -> Self {
         Self {
-            token: basic_password(request.headers()),
+            token: app_password(request.headers()),
             deadline: request.extensions().get().copied(),
         }
     }
@@ -174,9 +174,12 @@ impl Credentials {
     }
 }
 
-fn basic_password(headers: &HeaderMap) -> Option<String> {
+fn app_password(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, credentials) = value.split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") {
+        return Some(credentials.trim().to_owned());
+    }
     if !scheme.eq_ignore_ascii_case("basic") {
         return None;
     }

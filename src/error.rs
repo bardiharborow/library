@@ -4,7 +4,7 @@ use axum::{
     Json,
     extract::{
         multipart::{MultipartError, MultipartRejection},
-        rejection::{FormRejection, PathRejection, QueryRejection},
+        rejection::{BytesRejection, FormRejection, PathRejection, QueryRejection},
     },
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -32,6 +32,8 @@ pub enum AppError {
     /// Well-formed input that breaks a business rule. The message is sent to the client.
     #[error("{0}")]
     Validation(String),
+    #[error("{}", .0.body_text())]
+    Body(#[from] BytesRejection),
     #[error("{}", .0.body_text())]
     Form(#[from] FormRejection),
     #[error("{}", .0.body_text())]
@@ -66,6 +68,7 @@ impl AppError {
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::SignIn(_) => StatusCode::BAD_REQUEST,
+            Self::Body(rejection) => rejection.status(),
             Self::Form(rejection) => rejection.status(),
             Self::Query(rejection) => rejection.status(),
             Self::Upload(rejection) => rejection.status(),
@@ -114,9 +117,10 @@ impl From<RunError> for AppError {
     }
 }
 
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        match &self {
+impl AppError {
+    /// Reports what went wrong, if it's the server's fault. Becoming a response does this too.
+    pub(crate) fn log(&self) {
+        match self {
             Self::QueryCanceled(error) => tracing::error!(%error, "database query canceled"),
             Self::Timeout => tracing::error!("request timed out"),
             // Not an error, or slow clients could use up the Sentry quota.
@@ -134,6 +138,12 @@ impl IntoResponse for AppError {
             }
             _ => {}
         }
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        self.log();
         let message = self.to_string();
         let mut response = (self.status(), Json(json!({ "error": message }))).into_response();
         response.extensions_mut().insert(ErrorMessage(message));

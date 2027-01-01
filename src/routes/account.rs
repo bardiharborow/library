@@ -44,35 +44,36 @@ struct AccountPage {
     /// Only shown once, right after it was made
     new_password: String,
     opds_url: String,
+    mcp_url: String,
 }
 
-struct Loan {
+pub struct Loan {
     uuid: Uuid,
-    work: Uuid,
+    pub work: Uuid,
     cover: Option<Uuid>,
-    title: String,
-    due: Date,
-    late: bool,
+    pub title: String,
+    pub due: Date,
+    pub late: bool,
     renewable: bool,
 }
 
-struct Hold {
+pub struct Hold {
     uuid: Uuid,
-    work: Uuid,
+    pub work: Uuid,
     cover: Option<Uuid>,
-    title: String,
-    pickup_by: Option<Date>,
+    pub title: String,
+    pub pickup_by: Option<Date>,
 }
 
 /// A work, its edition's cover and its title
 type Book = (Uuid, Option<Uuid>, String);
 
-async fn page(
+/// What the user has on loan, soonest due first.
+pub async fn loans(
     conn: &mut AsyncPgConnection,
     config: &Config,
-    user: User,
-    new_password: String,
-) -> Result<Response, AppError> {
+    user: &User,
+) -> Result<Vec<Loan>, AppError> {
     let today = circulation::today();
     let on_loan: Vec<(Uuid, Book, Date, i32)> = loans::table
         .inner_join(
@@ -93,6 +94,22 @@ async fn page(
         ))
         .load(conn)
         .await?;
+    Ok(on_loan
+        .into_iter()
+        .map(|(uuid, (work, cover, title), due, renewals)| Loan {
+            uuid,
+            work,
+            cover,
+            title,
+            due,
+            late: due < today,
+            renewable: renewals < config.max_renewals.into(),
+        })
+        .collect())
+}
+
+/// What the user is waiting for or can pick up, oldest first.
+pub async fn holds(conn: &mut AsyncPgConnection, user: &User) -> Result<Vec<Hold>, AppError> {
     let waiting: Vec<(Uuid, Book, Option<Date>)> = holds::table
         .inner_join(
             instances::table
@@ -108,6 +125,24 @@ async fn page(
         ))
         .load(conn)
         .await?;
+    Ok(waiting
+        .into_iter()
+        .map(|(uuid, (work, cover, title), pickup_by)| Hold {
+            uuid,
+            work,
+            cover,
+            title,
+            pickup_by,
+        })
+        .collect())
+}
+
+async fn page(
+    conn: &mut AsyncPgConnection,
+    config: &Config,
+    user: User,
+    new_password: String,
+) -> Result<Response, AppError> {
     let passwords = app_passwords::table
         .filter(app_passwords::user_id.eq(user.id))
         .order(app_passwords::id)
@@ -115,32 +150,13 @@ async fn page(
         .load(conn)
         .await?;
     pages::render(&AccountPage {
+        loans: loans(conn, config, &user).await?,
+        holds: holds(conn, &user).await?,
         user: Some(user),
-        loans: on_loan
-            .into_iter()
-            .map(|(uuid, (work, cover, title), due, renewals)| Loan {
-                uuid,
-                work,
-                cover,
-                title,
-                due,
-                late: due < today,
-                renewable: renewals < config.max_renewals.into(),
-            })
-            .collect(),
-        holds: waiting
-            .into_iter()
-            .map(|(uuid, (work, cover, title), pickup_by)| Hold {
-                uuid,
-                work,
-                cover,
-                title,
-                pickup_by,
-            })
-            .collect(),
         passwords,
         new_password,
         opds_url: format!("{}opds", config.public_url),
+        mcp_url: format!("{}mcp", config.public_url),
     })
 }
 

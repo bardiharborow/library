@@ -315,8 +315,11 @@ To add fields such as `Policy`, update `SecurityTxt` and its `Display` implement
 
 ## Layout
 
-This is a Cargo workspace. Its only crate, the app, is in `crates/library/`, and `src/`, `templates/` and
-`tests/` below are in there.
+This is a Cargo workspace. The app is in `crates/library/`, and `src/`, `templates/` and `tests/` below are
+in there. Commands such as `cargo run` and `cargo test` only cover the app, unless you add `--workspace`.
+
+`crates/bibframe_diesel/` has BIBFRAME 3 as Postgres tables and Diesel models. The app doesn't use it yet.
+Unlike the app, it needs libpq. See [its README](crates/bibframe_diesel/README.md).
 
 | Path | Purpose |
 | --- | --- |

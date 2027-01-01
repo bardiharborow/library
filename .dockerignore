@@ -3,6 +3,7 @@
 !Cargo.lock
 !crates/*/Cargo.toml
 !crates/*/build.rs
+!crates/*/codegen
 !crates/*/migrations
 !crates/*/src
 !crates/*/templates

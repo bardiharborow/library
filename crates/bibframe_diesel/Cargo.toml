@@ -1,0 +1,14 @@
+[package]
+name = "bibframe_diesel"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "BIBFRAME 3 as PostgreSQL tables, using Diesel"
+
+[dependencies]
+diesel = { version = "2.4", default-features = false, features = ["postgres", "std"] }
+diesel_migrations = "2.4"
+
+[dev-dependencies]
+roxmltree = "0.20"
+tempfile = "3"

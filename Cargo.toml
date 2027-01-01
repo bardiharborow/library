@@ -1,5 +1,7 @@
 [workspace]
-members = ["crates/*"]
+members = ["crates/*", "crates/bibframe_diesel/codegen"]
+# The app, so that `cargo run` and the Docker image build only that.
+default-members = ["crates/library"]
 resolver = "3"
 
 [profile.release]

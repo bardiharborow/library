@@ -1,0 +1,9 @@
+[package]
+name = "bibframe_diesel_codegen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Generates the bibframe_diesel crate's schema from the BIBFRAME ontology"
+
+[dependencies]
+roxmltree = "0.20"

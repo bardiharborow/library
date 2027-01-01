@@ -32,9 +32,11 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: helm lint --strict chart --set image.repository=app,image.tag=ci,existingSecret=app,httpRoute.enabled=true,'httpRoute.parentRefs[0].name=gateway','httpRoute.hostnames[0]=example.com'
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked
+      # These start their own Postgres, so they need `initdb` and so on.
+      - run: PATH="$(pg_config --bindir):$PATH" cargo test --locked --workspace --exclude library
       - uses: taiki-e/install-action@v2
         if: github.event_name == 'pull_request'
         with:

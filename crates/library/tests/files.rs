@@ -1,5 +1,7 @@
 //! Tests of digital files, and of the catalogue for e-reader apps.
 
+#![cfg(test)]
+
 mod common;
 
 use std::{io::Write, sync::Arc};

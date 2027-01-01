@@ -127,7 +127,8 @@ them. Works that are related to a deleted one still have its title.
 
 ### Sources
 
-To add a source, implement `MetadataSource` in `src/sources.rs`, and list it in `src/state.rs`.
+To add a source, implement `MetadataSource` in `crates/library/src/sources.rs`, and list it in
+`crates/library/src/state.rs`.
 
 Lookups, imports and scans run as jobs in Postgres. Any instance can run them, and one that was
 interrupted is started again.
@@ -188,16 +189,17 @@ Assistants that can only sign in through OAuth aren't supported. Whatever an ass
 the company that runs it, including loans and holds. Librarians' assistants also see barcodes and withdrawn
 copies.
 
-The tools are in `src/routes/mcp.rs`.
+The tools are in `crates/library/src/routes/mcp.rs`.
 
 ## Database
 
-Migrations in `migrations/` are built into the binary and run at startup. A lock stops several
-instances from running them at once.
+Migrations in `crates/library/migrations/` are built into the binary and run at startup. A lock stops
+several instances from running them at once.
 
 To change the schema, install the [Diesel CLI](https://diesel.rs/guides/getting-started), then:
 
 ```sh
+cd crates/library
 diesel migration generate add_users   # then edit up.sql and down.sql
 diesel migration run                  # also regenerates src/schema.rs
 ```
@@ -235,7 +237,7 @@ such as replacing a function's body, and lists the ones that no test notices.
 ```sh
 cargo install --locked cargo-mutants   # or: brew install cargo-mutants
 cargo mutants -j2                      # everything
-cargo mutants -f src/config.rs         # one file
+cargo mutants -f config.rs             # one file
 cargo mutants --iterate                # skip those already caught
 ```
 
@@ -272,7 +274,7 @@ server, this would let anyone use up your Sentry quota.
 
 ## Security headers
 
-Every response gets these headers, set in `src/security.rs`. A handler can replace any of them by
+Every response gets these headers, set in `crates/library/src/security.rs`. A handler can replace any of them by
 setting its own.
 
 | Header | Default | When to change it |
@@ -291,7 +293,7 @@ The last three only affect HTML pages.
 **Browsers remember `Strict-Transport-Security` for a year.** Once they have seen it over HTTPS, they
 refuse to use plain HTTP for that host.
 
-Pages have no scripts, and their policy, in `src/routes/pages.rs`, blocks all of them. If you add
+Pages have no scripts, and their policy, in `crates/library/src/routes/pages.rs`, blocks all of them. If you add
 one, allow it with a nonce, as described at `security::content_security_policy`.
 
 Requests that change something must have an `Origin` header that matches `PUBLIC_URL`, so that other
@@ -308,9 +310,13 @@ than a year away. From 30 days before, the app logs an error at startup and then
 the contact still works, then set a later date. An expired file is still served.
 
 To add fields such as `Policy`, update `SecurityTxt` and its `Display` implementation in
-`src/security_txt.rs`. Add any new environment settings to `src/config.rs`.
+`crates/library/src/security_txt.rs`. Add any new environment settings to
+`crates/library/src/config.rs`.
 
 ## Layout
+
+This is a Cargo workspace. Its only crate, the app, is in `crates/library/`, and `src/`, `templates/` and
+`tests/` below are in there.
 
 | Path | Purpose |
 | --- | --- |
@@ -379,7 +385,7 @@ In development, these can also go in `.env`.
 | `SENTRY_TRACES_SAMPLE_RATE` | `0` | Share of requests to time, from `0` to `1` |
 | `SENTRY_TRUST_INCOMING_TRACES` | `false` | `true` lets callers override the sample rate |
 | `SENTRY_ENVIRONMENT` | `production` | `development` in debug builds |
-| `SENTRY_RELEASE` | `<name>@<version>` | From `Cargo.toml` |
+| `SENTRY_RELEASE` | `<name>@<version>` | From `crates/library/Cargo.toml` |
 
 Request, pool, statement and migration timeouts accept whole seconds from 1 through 2147483.
 A shutdown timeout of zero skips draining. Migration limits apply per statement and lock wait,

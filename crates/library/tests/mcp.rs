@@ -1,5 +1,7 @@
 //! Tests of what AI assistants can do.
 
+#![cfg(test)]
+
 mod common;
 
 use app::{

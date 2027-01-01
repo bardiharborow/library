@@ -1,5 +1,7 @@
 //! Tests of finding, editing, importing and looking up records.
 
+#![cfg(test)]
+
 mod common;
 
 use std::{

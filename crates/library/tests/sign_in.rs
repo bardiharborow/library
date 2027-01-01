@@ -1,5 +1,7 @@
 //! Tests of signing in, against a small identity provider.
 
+#![cfg(test)]
+
 mod common;
 
 use std::sync::{Arc, Mutex};

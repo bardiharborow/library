@@ -1,4 +1,5 @@
 # Tests should fail loudly, so they may panic.
+# Files in a crate's `tests/` need `#![cfg(test)]` for this to cover their helper functions.
 allow-expect-in-tests = true
 allow-indexing-slicing-in-tests = true
 allow-panic-in-tests = true

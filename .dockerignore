@@ -1,7 +1,8 @@
 *
 !Cargo.toml
 !Cargo.lock
-!build.rs
-!migrations
-!src
-!templates
+!crates/*/Cargo.toml
+!crates/*/build.rs
+!crates/*/migrations
+!crates/*/src
+!crates/*/templates

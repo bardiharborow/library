@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod common;
 
 use std::{num::NonZeroU32, time::Duration};

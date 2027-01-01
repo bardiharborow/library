@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod common;
 
 use app::{AppState, router, security_txt::SecurityTxt};

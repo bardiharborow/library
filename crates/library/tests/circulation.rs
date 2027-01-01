@@ -1,5 +1,7 @@
 //! Tests of lending, returning and holds.
 
+#![cfg(test)]
+
 mod common;
 
 use std::num::NonZeroU32;

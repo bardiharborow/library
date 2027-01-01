@@ -8,7 +8,7 @@ profile = "mutants"
 gitignore = false
 
 # Starts the server, which the tests don't do.
-exclude_globs = ["src/main.rs"]
+exclude_globs = ["crates/library/src/main.rs"]
 
 # Matched against the lines printed by `cargo mutants --list`.
 exclude_re = [

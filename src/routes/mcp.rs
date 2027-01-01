@@ -343,11 +343,11 @@ impl Tools {
                 .works
                 .into_iter()
                 .map(|work| Found {
-                    id: work.uuid,
+                    id: work.id,
                     contributors: people(&work.contributors),
                     title: work.title,
                     subtitle: work.subtitle,
-                    url: self.link(&format!("works/{}", work.uuid)),
+                    url: self.link(&format!("works/{}", work.id)),
                 })
                 .collect(),
         })
@@ -357,7 +357,7 @@ impl Tools {
         let (user, mut conn) = self.open(request).await?;
         let stored = browse::editions(&mut conn, id).await?;
         let record = stored.first().ok_or(AppError::NotFound)?.record.clone();
-        let ids: Vec<i64> = stored.iter().map(|stored| stored.instance_id).collect();
+        let ids: Vec<Uuid> = stored.iter().map(|stored| stored.instance_id).collect();
         let mut copies = browse::copies(&mut conn, &ids, user).await?;
         let mut files = browse::digital(&mut conn, &ids).await?;
         let editions = stored
@@ -381,7 +381,7 @@ impl Tools {
                     .map(|file| File {
                         format: file.format,
                         size: file.size,
-                        url: self.link(&format!("files/{}", file.uuid)),
+                        url: self.link(&format!("files/{}", file.id)),
                     })
                     .collect(),
                 edition: stored.record.edition,

@@ -82,7 +82,7 @@ async fn dropping_the_test_pool_rolls_back_inserted_rows() {
             agents::name.eq(format!("rollback test {tx}")),
         ))
         .returning(agents::id)
-        .get_result::<i64>(&mut conn)
+        .get_result::<uuid::Uuid>(&mut conn)
         .await
         .unwrap();
     drop(conn);
@@ -112,7 +112,7 @@ async fn dropping_the_test_pool_rolls_back_inserted_rows() {
     let row = agents::table
         .find(id)
         .select(agents::id)
-        .first::<i64>(&mut other)
+        .first::<uuid::Uuid>(&mut other)
         .await
         .optional()
         .unwrap();

@@ -46,7 +46,7 @@ const LINK_LIFETIME: Duration = Duration::from_secs(300);
 const FORM_LIFETIME: time::Duration = time::Duration::hours(1);
 /// The most that S3 accepts from a form.
 const MAX_UPLOAD: u64 = 5 * 1024 * 1024 * 1024;
-/// Starts the name of the folder for files of one instance, before its UUID.
+/// Starts the name of the folder for files of one instance, before its ID.
 const EDITION_FOLDER: &str = "edition-";
 /// How much to read from the bucket at once.
 const BLOCK: u64 = 256 * 1024;
@@ -142,7 +142,7 @@ impl Files {
     }
 
     /// Returns a form that anyone can use for a while. Afterwards, the bucket sends the browser to
-    /// `redirect`, with the file's `key` in the query. The file is for the edition with the UUID `instance`, if there is one.
+    /// `redirect`, with the file's `key` in the query. The file is for the edition with the ID `instance`, if there is one.
     pub async fn upload_form(
         &self,
         redirect: &Url,
@@ -167,7 +167,7 @@ impl Files {
         // Forms can't be told not to replace a file, so each gets a folder of its own.
         let folder = BASE64_URL_SAFE_NO_PAD.encode(rand::random::<[u8; 12]>());
         // The bucket only accepts this folder, so `edition` can trust it.
-        let edition = instance.map_or_else(String::new, |uuid| format!("{EDITION_FOLDER}{uuid}/"));
+        let edition = instance.map_or_else(String::new, |id| format!("{EDITION_FOLDER}{id}/"));
         let folder = format!("{}/uploads/{edition}{folder}/", self.prefix);
         let fields = sign_form(
             &credential,
@@ -277,7 +277,7 @@ struct Book {
 /// Compares the bucket with the database.
 pub async fn scan(state: &AppState) -> anyhow::Result<ScanResult> {
     let files = state.files.as_ref().context("S3_BUCKET is not set")?;
-    let mut known: HashMap<String, (i64, String, bool)> = {
+    let mut known: HashMap<String, (Uuid, String, bool)> = {
         let mut conn = state.db.get().await?;
         digital_files::table
             .select((
@@ -288,7 +288,7 @@ pub async fn scan(state: &AppState) -> anyhow::Result<ScanResult> {
                     digital_files::present,
                 ),
             ))
-            .load::<(String, (i64, String, bool))>(&mut conn)
+            .load::<(String, (Uuid, String, bool))>(&mut conn)
             .await?
             .into_iter()
             .collect()
@@ -323,7 +323,7 @@ pub async fn scan(state: &AppState) -> anyhow::Result<ScanResult> {
     }
 
     // Only after the whole list was read, or a network error would look like deleted files.
-    let missing: Vec<i64> = known
+    let missing: Vec<Uuid> = known
         .into_values()
         .filter(|(_, _, present)| *present)
         .map(|(id, ..)| id)
@@ -404,9 +404,9 @@ async fn save_in(
     Book { candidate, cover }: Book,
     edition: Option<Uuid>,
 ) -> anyhow::Result<()> {
-    let chosen: Option<i64> = match edition {
-        Some(uuid) => instances::table
-            .filter(instances::uuid.eq(uuid))
+    let chosen: Option<Uuid> = match edition {
+        Some(id) => instances::table
+            .find(id)
             .select(instances::id)
             .first(conn)
             .await
@@ -423,7 +423,7 @@ async fn save_in(
         [id] => Some(*id),
         _ => None,
     };
-    let old_cover: Option<i64> = digital_files::table
+    let old_cover: Option<Uuid> = digital_files::table
         .filter(digital_files::object_key.eq(object.location.as_ref()))
         .select(digital_files::cover_id)
         .first(conn)

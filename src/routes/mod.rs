@@ -6,7 +6,6 @@ mod desk;
 mod edit;
 mod files;
 mod health;
-mod ids;
 mod lookup;
 mod mcp;
 mod opds;

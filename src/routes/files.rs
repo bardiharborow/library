@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{browse::format_size, ids::Table, lookup, pages};
+use super::{browse::format_size, lookup, pages};
 use crate::{
     AppError, AppState,
     auth::User,
@@ -46,13 +46,13 @@ pub async fn download(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let files = state.files.as_ref().ok_or(AppError::NotFound)?;
-    let (key, instance_id): (String, Option<i64>) = {
+    let (key, instance_id): (String, Option<Uuid>) = {
         let mut conn = deadline.connection(&state).await?;
         digital_files::table
-            .filter(digital_files::uuid.eq(uuid))
+            .find(id)
             .filter(digital_files::present)
             .select((digital_files::object_key, digital_files::instance_id))
             .first(&mut conn)
@@ -77,7 +77,7 @@ struct FilesPage {
 }
 
 struct Unmatched {
-    uuid: Uuid,
+    id: Uuid,
     key: String,
     size: String,
     title: String,
@@ -97,7 +97,7 @@ async fn review(
         .order(digital_files::object_key)
         .limit(100)
         .select((
-            digital_files::uuid,
+            digital_files::id,
             digital_files::object_key,
             digital_files::size,
             digital_files::candidate,
@@ -106,7 +106,7 @@ async fn review(
         .await?;
     let files = rows
         .into_iter()
-        .map(|(uuid, key, size, candidate)| {
+        .map(|(id, key, size, candidate)| {
             let record = candidate
                 .and_then(|value| serde_json::from_value::<Candidate>(value).ok())
                 .map_or_default(|candidate| candidate.record);
@@ -116,7 +116,7 @@ async fn review(
                 .map(|c| c.name.as_str())
                 .collect();
             Unmatched {
-                uuid,
+                id,
                 key,
                 size: format_size(size),
                 contributors: names.join("; "),
@@ -150,8 +150,8 @@ fn no_bucket() -> AppError {
 #[template(path = "upload.html")]
 struct UploadPage {
     user: Option<User>,
-    /// The title and number of the edition that the file is for
-    edition: Option<(String, i64)>,
+    /// The title and ID of the edition that the file is for
+    edition: Option<(String, Uuid)>,
     form: UploadForm,
     accept: String,
 }
@@ -169,9 +169,8 @@ async fn upload_form(
 ) -> Result<Response, AppError> {
     let bucket = state.files.as_ref().ok_or_else(no_bucket)?;
     let edition = match target.instance {
-        Some(uuid) => {
+        Some(id) => {
             let mut conn = deadline.connection(&state).await?;
-            let id = Table::Instances.id(&mut conn, uuid).await?;
             let stored = store::load(&mut conn, id, false).await?;
             Some((stored.record.title, id))
         }
@@ -221,14 +220,13 @@ async fn uploaded(
     {
         let mut conn = deadline.connection(&state).await?;
         let work: Option<Uuid> = instances::table
-            .inner_join(works::table)
-            .filter(instances::uuid.eq(instance))
-            .select(works::uuid)
+            .find(instance)
+            .select(instances::work_id)
             .first(&mut conn)
             .await
             .optional()?;
         // Without its edition, the file waits for review.
-        let page = work.map_or_else(|| "/files".to_owned(), |uuid| format!("/works/{uuid}"));
+        let page = work.map_or_else(|| "/files".to_owned(), |id| format!("/works/{id}"));
         return Ok(Redirect::to(&page).into_response());
     }
     scan(State(state), Extension(deadline), user).await
@@ -236,7 +234,7 @@ async fn uploaded(
 
 #[derive(Deserialize)]
 struct Attach {
-    /// An edition's number
+    /// An edition's ID. Text, so that a mistake can be explained
     instance: String,
 }
 
@@ -244,22 +242,21 @@ async fn attach(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Form(form): Form<Attach>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::DigitalFiles.id(&mut conn, uuid).await?;
-    let known = match form.instance.trim().parse::<i64>() {
-        Ok(number) => instances::table
-            .find(number)
+    let known = match form.instance.trim().parse::<Uuid>() {
+        Ok(instance) => instances::table
+            .find(instance)
             .select(instances::id)
-            .first::<i64>(&mut conn)
+            .first::<Uuid>(&mut conn)
             .await
             .optional()?,
         Err(_) => None,
     };
     let instance_id = known.ok_or_else(|| {
-        AppError::Validation("No edition has this number. It is shown on the work’s page.".into())
+        AppError::Validation("No edition has this ID. It is shown on the work’s page.".into())
     })?;
     let updated = diesel::update(digital_files::table.find(id))
         .set((
@@ -280,10 +277,9 @@ async fn create(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::DigitalFiles.id(&mut conn, uuid).await?;
     let work = conn
         .transaction(async |conn| {
             let candidate: Option<Value> = digital_files::table
@@ -309,7 +305,7 @@ async fn create(
                 .execute(conn)
                 .await?;
             covers::use_from_file(conn, id, None).await?;
-            Ok::<_, AppError>(store::load(conn, instance_id, false).await?.work_uuid)
+            Ok::<_, AppError>(store::load(conn, instance_id, false).await?.work_id)
         })
         .await?;
     Ok(Redirect::to(&format!("/works/{work}")).into_response())
@@ -319,14 +315,16 @@ async fn ignore(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::DigitalFiles.id(&mut conn, uuid).await?;
-    diesel::update(digital_files::table.find(id))
+    let updated = diesel::update(digital_files::table.find(id))
         .set(digital_files::ignored.eq(true))
         .execute(&mut conn)
         .await?;
+    if updated == 0 {
+        return Err(AppError::NotFound);
+    }
     Ok(Redirect::to("/files").into_response())
 }
 
@@ -334,10 +332,10 @@ async fn ignore(
 #[template(path = "delete_file.html")]
 struct DeletePage {
     user: Option<User>,
-    uuid: Uuid,
+    id: Uuid,
     key: String,
     size: String,
-    /// The UUID and title of the work that the file belongs to
+    /// The ID and title of the work that the file belongs to
     work: Option<(Uuid, String)>,
     back: String,
 }
@@ -346,16 +344,16 @@ async fn confirm_delete(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     if state.files.is_none() {
         return Err(no_bucket());
     }
     let mut conn = deadline.connection(&state).await?;
-    let (key, size, work) = find(&mut conn, uuid).await?;
+    let (key, size, work) = find(&mut conn, id).await?;
     pages::render(&DeletePage {
         user: Some(user),
-        uuid,
+        id,
         key,
         size: format_size(size),
         back: page_with(work.as_ref()),
@@ -367,34 +365,34 @@ async fn delete(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let bucket = state.files.as_ref().ok_or_else(no_bucket)?;
     let (key, _, work) = {
         let mut conn = deadline.connection(&state).await?;
-        find(&mut conn, uuid).await?
+        find(&mut conn, id).await?
     };
     // First, because a scan would find the file again if only its row were deleted.
     bucket.delete(&key).await?;
     let mut conn = deadline.connection(&state).await?;
-    diesel::delete(digital_files::table.filter(digital_files::uuid.eq(uuid)))
+    diesel::delete(digital_files::table.find(id))
         .execute(&mut conn)
         .await?;
     Ok(Redirect::to(&page_with(work.as_ref())).into_response())
 }
 
-/// Returns a file's key and size, and the UUID and title of its work.
+/// Returns a file's key and size, and the ID and title of its work.
 async fn find(
     conn: &mut AsyncPgConnection,
-    uuid: Uuid,
+    id: Uuid,
 ) -> Result<(String, i64, Option<(Uuid, String)>), AppError> {
     digital_files::table
         .left_join(instances::table.inner_join(works::table))
-        .filter(digital_files::uuid.eq(uuid))
+        .filter(digital_files::id.eq(id))
         .select((
             digital_files::object_key,
             digital_files::size,
-            (works::uuid, works::title).nullable(),
+            (works::id, works::title).nullable(),
         ))
         .first(conn)
         .await
@@ -404,5 +402,5 @@ async fn find(
 
 /// The page that lists a file.
 fn page_with(work: Option<&(Uuid, String)>) -> String {
-    work.map_or_else(|| "/files".to_owned(), |(uuid, _)| format!("/works/{uuid}"))
+    work.map_or_else(|| "/files".to_owned(), |(id, _)| format!("/works/{id}"))
 }

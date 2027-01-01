@@ -11,6 +11,7 @@ use image::{
     imageops::FilterType,
 };
 use tokio::sync::Semaphore;
+use uuid::Uuid;
 
 use crate::schema::{covers, instances};
 
@@ -75,7 +76,7 @@ fn convert_now(file: &[u8]) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Keeps a picture that [`convert`] made, and returns its ID. Refer to it soon, or it is deleted.
-pub async fn add(conn: &mut AsyncPgConnection, jpeg: &[u8]) -> QueryResult<i64> {
+pub async fn add(conn: &mut AsyncPgConnection, jpeg: &[u8]) -> QueryResult<Uuid> {
     diesel::insert_into(covers::table)
         .values(covers::jpeg.eq(jpeg))
         .returning(covers::id)
@@ -86,8 +87,8 @@ pub async fn add(conn: &mut AsyncPgConnection, jpeg: &[u8]) -> QueryResult<i64> 
 /// Gives an instance another cover, or none.
 pub async fn set(
     conn: &mut AsyncPgConnection,
-    instance_id: i64,
-    cover_id: Option<i64>,
+    instance_id: Uuid,
+    cover_id: Option<Uuid>,
 ) -> QueryResult<()> {
     diesel::update(instances::table.find(instance_id))
         .set(instances::cover_id.eq(cover_id))
@@ -100,16 +101,16 @@ pub async fn set(
 /// earlier version of the file, is replaced.
 pub async fn use_from_file(
     conn: &mut AsyncPgConnection,
-    file_id: i64,
-    old: Option<i64>,
+    file_id: Uuid,
+    old: Option<Uuid>,
 ) -> QueryResult<()> {
     sql_query(
         "UPDATE instances SET cover_id = file.cover_id FROM digital_files AS file
         WHERE file.id = $1 AND file.cover_id IS NOT NULL AND instances.id = file.instance_id
             AND (instances.cover_id IS NULL OR instances.cover_id = $2)",
     )
-    .bind::<sql_types::BigInt, _>(file_id)
-    .bind::<sql_types::Nullable<sql_types::BigInt>, _>(old)
+    .bind::<sql_types::Uuid, _>(file_id)
+    .bind::<sql_types::Nullable<sql_types::Uuid>, _>(old)
     .execute(conn)
     .await?;
     Ok(())

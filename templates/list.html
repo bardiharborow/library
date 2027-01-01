@@ -24,8 +24,8 @@
 <ul class="shelf">
   {% for work in page.works %}
   <li>
-    {% call a::art(work.cover, work.uuid, work.title, "", loop.index > 12, false) %}{% endcall %}
-    <a href="/works/{{ work.uuid }}">{{ work.title }}{% if !work.subtitle.is_empty() %}<span class="subtitle">: {{ work.subtitle }}</span>{% endif %}</a>
+    {% call a::art(work.cover, work.id, work.title, "", loop.index > 12, false) %}{% endcall %}
+    <a href="/works/{{ work.id }}">{{ work.title }}{% if !work.subtitle.is_empty() %}<span class="subtitle">: {{ work.subtitle }}</span>{% endif %}</a>
     {% if !work.contributors.is_empty() %}<p>{% for c in work.contributors %}{% if !loop.first %}; {% endif %}{{ c.display_name() }}{% if c.role != "aut" %} ({{ c.role_label() }}){% endif %}{% endfor %}</p>{% endif %}
   </li>
   {% endfor %}

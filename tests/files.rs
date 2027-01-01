@@ -86,7 +86,7 @@ async fn file_id(state: &AppState, key: &str) -> Uuid {
     let mut conn = state.db.get().await.unwrap();
     digital_files::table
         .filter(digital_files::object_key.eq(key))
-        .select(digital_files::uuid)
+        .select(digital_files::id)
         .first(&mut conn)
         .await
         .unwrap()
@@ -185,16 +185,16 @@ async fn librarians_sort_out_unmatched_files() {
     let again = client.post(&format!("/files/{a}/create"), &[]).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND);
 
-    let (_, rest) = page.body.split_once("<dt>Number</dt><dd>").unwrap();
-    let number = rest.split('<').next().unwrap();
-    for wrong in ["0", "x"] {
+    let (_, rest) = page.body.split_once("<dt>ID</dt><dd>").unwrap();
+    let edition = rest.split('<').next().unwrap();
+    for wrong in ["00000000-0000-0000-0000-000000000000", "x"] {
         let page = client
             .post(&format!("/files/{b}/attach"), &[("instance", wrong)])
             .await;
         assert_eq!(page.status, StatusCode::UNPROCESSABLE_ENTITY);
     }
     client
-        .post(&format!("/files/{b}/attach"), &[("instance", number)])
+        .post(&format!("/files/{b}/attach"), &[("instance", edition)])
         .await;
     client.get(&work).await.assert_contains("PDF, 1 kB");
     client.post(&format!("/files/{c}/ignore"), &[]).await;
@@ -375,7 +375,7 @@ async fn files_are_uploaded_for_an_edition() {
     assert!(!member.get(&work).await.body.contains("/files/upload"));
 
     let page = client.get(&format!("/files/upload?instance={id}")).await;
-    page.assert_contains("For Emma, edition number ");
+    page.assert_contains(&format!("For Emma, edition {id}."));
     let folder = format!("library/uploads/edition-{id}/");
     page.assert_contains(&format!("name=\"key\" value=\"{folder}"));
     let page = client
@@ -576,10 +576,10 @@ async fn covers_are_read_from_files() {
     assert_eq!(covers(&client.get(page.location()).await).len(), 1);
     let page = client.get(&other).await;
     assert!(covers(&page).is_empty());
-    let (_, rest) = page.body.split_once("<dt>Number</dt><dd>").unwrap();
-    let number = rest.split('<').next().unwrap();
+    let (_, rest) = page.body.split_once("<dt>ID</dt><dd>").unwrap();
+    let edition = rest.split('<').next().unwrap();
     client
-        .post(&format!("/files/{b}/attach"), &[("instance", number)])
+        .post(&format!("/files/{b}/attach"), &[("instance", edition)])
         .await;
     let others = covers(&client.get(&other).await);
     assert_eq!(others.len(), 1);

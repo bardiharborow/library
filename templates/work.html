@@ -3,31 +3,31 @@
 {% block title %}{{ record.title }}{% endblock %}
 {% block main %}
 <div class="work">
-{% call a::art(cover, uuid, record.title, "Cover", false, true) %}{% endcall %}
+{% call a::art(cover, id, record.title, "Cover", false, true) %}{% endcall %}
 <div>
 <h1 {% if !language_tag.is_empty() %}lang="{{ language_tag }}"{% endif %}>{{ record.title }}{% if !record.subtitle.is_empty() %}<span class="subtitle">: {{ record.subtitle }}</span>{% endif %}</h1>
 {% if !contributors.is_empty() %}
-<p class="by">{% for c in contributors %}{% if !loop.first %}; {% endif %}<a href="/agents/{{ c.uuid }}">{{ c.name }}</a>{% if c.note != "author" %} ({{ c.note }}){% endif %}{% endfor %}</p>
+<p class="by">{% for c in contributors %}{% if !loop.first %}; {% endif %}<a href="/agents/{{ c.id }}">{{ c.name }}</a>{% if c.note != "author" %} ({{ c.note }}){% endif %}{% endfor %}</p>
 {% endif %}
 {% for line in record.summary.lines() %}<p>{{ line }}</p>{% endfor %}
 <dl>
   {% if !record.language.is_empty() %}<dt>Language</dt><dd><a href="https://id.loc.gov/vocabulary/languages/{{ record.language }}" rel="noreferrer">{% if language.is_empty() %}{{ record.language }}{% else %}{{ language }}{% endif %}</a></dd>{% endif %}
   {% if !record.lcc.is_empty() %}<dt>Library of Congress class</dt><dd>{{ record.lcc }}</dd>{% endif %}
   {% if !record.ddc.is_empty() %}<dt>Dewey class</dt><dd>{{ record.ddc }}</dd>{% endif %}
-  {% if !subjects.is_empty() %}<dt>Subjects</dt><dd><ul class="tags">{% for s in subjects %}<li><a href="/subjects/{{ s.uuid }}">{{ s.name }}</a></li>{% endfor %}</ul></dd>{% endif %}
+  {% if !subjects.is_empty() %}<dt>Subjects</dt><dd><ul class="tags">{% for s in subjects %}<li><a href="/subjects/{{ s.id }}">{{ s.name }}</a></li>{% endfor %}</ul></dd>{% endif %}
 </dl>
 </div>
 </div>
 <h2>Editions</h2>
 {% for edition in editions %}
 {% let r = edition.stored.record %}
-{% let id = edition.stored.instance_id %}
-<article aria-labelledby="edition-{{ id }}">
-  <h3 id="edition-{{ id }}">{% if r.publisher.is_empty() && r.published.is_empty() %}Edition {{ id }}{% else %}{{ r.publisher }}{% if !r.publisher.is_empty() && !r.published.is_empty() %}, {% endif %}{{ r.published }}{% endif %}</h3>
+{% let edition_id = edition.stored.instance_id %}
+<article aria-labelledby="edition-{{ edition_id }}">
+  <h3 id="edition-{{ edition_id }}">{% if r.publisher.is_empty() && r.published.is_empty() %}Edition{% else %}{{ r.publisher }}{% if !r.publisher.is_empty() && !r.published.is_empty() %}, {% endif %}{{ r.published }}{% endif %}</h3>
   {# The first one is already at the top. #}
-  {% if edition.stored.cover.is_some() && edition.stored.cover != cover %}{% call a::art(edition.stored.cover, uuid, record.title, "Cover", true, false) %}{% endcall %}{% endif %}
+  {% if edition.stored.cover.is_some() && edition.stored.cover != cover %}{% call a::art(edition.stored.cover, id, record.title, "Cover", true, false) %}{% endcall %}{% endif %}
   <dl>
-    <dt>Number</dt><dd>{{ id }}</dd>
+    {% if librarian %}<dt>ID</dt><dd>{{ edition_id }}</dd>{% endif %}
     {% if !r.carrier.is_empty() %}<dt>Type</dt><dd>{{ edition.carrier() }}</dd>{% endif %}
     {% if !r.edition.is_empty() %}<dt>Edition</dt><dd>{{ r.edition }}</dd>{% endif %}
     {% if !r.place.is_empty() %}<dt>Place</dt><dd>{{ r.place }}</dd>{% endif %}
@@ -38,36 +38,36 @@
   </dl>
   {% if !edition.files.is_empty() %}
   <h4>Download</h4>
-  <ul>{% for f in edition.files %}<li><a href="/files/{{ f.uuid }}">{{ f.format }}, {{ f.size }}</a>{% if librarian && has_bucket %} (<a href="/files/{{ f.uuid }}/delete" aria-label="Delete {{ f.format }} ({{ f.size }})">delete</a>){% endif %}</li>{% endfor %}</ul>
+  <ul>{% for f in edition.files %}<li><a href="/files/{{ f.id }}">{{ f.format }}, {{ f.size }}</a>{% if librarian && has_bucket %} (<a href="/files/{{ f.id }}/delete" aria-label="Delete {{ f.format }} ({{ f.size }})">delete</a>){% endif %}</li>{% endfor %}</ul>
   {% endif %}
   {% if !edition.copies.is_empty() %}
   <h4>Copies</h4>
   <ul>
     {% for copy in edition.copies %}
-    <li>{% if !copy.item.call_number.is_empty() %}{{ copy.item.call_number }}, {% endif %}{% if !copy.item.location.is_empty() %}{{ copy.item.location }}, {% endif %}<strong>{{ copy.availability }}</strong>{% if librarian %} ({{ copy.item.barcode }}, <a href="/items/{{ copy.item.uuid }}/edit" aria-label="Edit copy {{ copy.item.barcode }}">edit</a>){% endif %}</li>
+    <li>{% if !copy.item.call_number.is_empty() %}{{ copy.item.call_number }}, {% endif %}{% if !copy.item.location.is_empty() %}{{ copy.item.location }}, {% endif %}<strong>{{ copy.availability }}</strong>{% if librarian %} ({{ copy.item.barcode }}, <a href="/items/{{ copy.item.id }}/edit" aria-label="Edit copy {{ copy.item.barcode }}">edit</a>){% endif %}</li>
     {% endfor %}
   </ul>
   {% endif %}
   <div class="actions">
-    {% if edition.hold == Hold::Possible %}<form method="post" action="/instances/{{ edition.stored.instance_uuid }}/hold"><button>Place a hold</button></form>{% endif %}
+    {% if edition.hold == Hold::Possible %}<form method="post" action="/instances/{{ edition.stored.instance_id }}/hold"><button>Place a hold</button></form>{% endif %}
     {% if edition.hold == Hold::Placed %}<a href="/account">You have a hold on this</a>{% endif %}
-    <a href="/instances/{{ edition.stored.instance_uuid }}/marcxml">MARCXML</a>
+    <a href="/instances/{{ edition.stored.instance_id }}/marcxml">MARCXML</a>
     {% if librarian %}
-    <a href="/instances/{{ edition.stored.instance_uuid }}/edit">Edit</a>
-    <a href="/lookup?instance={{ edition.stored.instance_uuid }}">Look up</a>
-    <a href="/instances/{{ edition.stored.instance_uuid }}/items">Add a copy</a>
-    <a href="/instances/{{ edition.stored.instance_uuid }}/cover">{% if edition.stored.cover.is_some() %}Change the cover{% else %}Add a cover{% endif %}</a>
-    {% if has_bucket %}<a href="/files/upload?instance={{ edition.stored.instance_uuid }}">Upload a file</a>{% endif %}
+    <a href="/instances/{{ edition.stored.instance_id }}/edit">Edit</a>
+    <a href="/lookup?instance={{ edition.stored.instance_id }}">Look up</a>
+    <a href="/instances/{{ edition.stored.instance_id }}/items">Add a copy</a>
+    <a href="/instances/{{ edition.stored.instance_id }}/cover">{% if edition.stored.cover.is_some() %}Change the cover{% else %}Add a cover{% endif %}</a>
+    {% if has_bucket %}<a href="/files/upload?instance={{ edition.stored.instance_id }}">Upload a file</a>{% endif %}
     {% endif %}
   </div>
 </article>
 {% endfor %}
 {% if librarian %}
-<p class="actions"><a href="/lookup?work={{ uuid }}">Look up another edition</a> <a href="/instances/new?work={{ uuid }}">Add another edition by hand</a></p>
+<p class="actions"><a href="/lookup?work={{ id }}">Look up another edition</a> <a href="/instances/new?work={{ id }}">Add another edition by hand</a></p>
 <details>
   <summary>Delete this work</summary>
   <p>This can’t be undone. All its editions are deleted too. Copies must be deleted first. Holds are canceled. Digital files stay in the bucket, and wait for review under “Files”.</p>
-  <form method="post" action="/works/{{ uuid }}/delete"><button class="danger">Delete</button></form>
+  <form method="post" action="/works/{{ id }}/delete"><button class="danger">Delete</button></form>
 </details>
 {% endif %}
 {% endblock %}

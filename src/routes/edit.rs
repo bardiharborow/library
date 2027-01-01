@@ -14,7 +14,7 @@ use diesel_async::{AsyncConnection, RunQueryDsl};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{ids::Table, pages};
+use super::pages;
 use crate::{
     AppError, AppState,
     auth::User,
@@ -26,7 +26,7 @@ use crate::{
     circulation::{self, Item, ItemDetails, STATUSES},
     db::Deadline,
     extract::{Form, Path, Query},
-    schema::{instances, items, works},
+    schema::{instances, items},
     sources,
 };
 
@@ -187,13 +187,9 @@ async fn create(
     let mut conn = deadline.connection(&state).await?;
     let work = conn
         .transaction(async |conn| {
-            let work_id = match new.work {
-                Some(uuid) => Some(Table::Works.id(conn, uuid).await?),
-                None => None,
-            };
             let sources = store::all_from(&record, MANUAL);
-            let id = store::create(conn, &record, &sources, work_id).await?;
-            Ok::<_, AppError>(store::load(conn, id, false).await?.work_uuid)
+            let id = store::create(conn, &record, &sources, new.work).await?;
+            Ok::<_, AppError>(store::load(conn, id, false).await?.work_id)
         })
         .await?;
     Ok(Redirect::to(&format!("/works/{work}")).into_response())
@@ -203,10 +199,9 @@ async fn edit(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Instances.id(&mut conn, uuid).await?;
     let stored = store::load(&mut conn, id, false).await?;
     pages::render(&edit_page(user, &stored, None, &HashMap::new()))
 }
@@ -220,8 +215,8 @@ fn edit_page(
     EditPage {
         user: Some(user),
         heading: "Edit",
-        action: format!("/instances/{}/edit", stored.instance_uuid),
-        instance: Some(stored.instance_uuid),
+        action: format!("/instances/{}/edit", stored.instance_id),
+        instance: Some(stored.instance_id),
         groups: groups(&stored.record, &stored.sources, values, errors, true),
         errors: errors.len(),
     }
@@ -231,11 +226,10 @@ async fn update(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Form(values): Form<Values>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Instances.id(&mut conn, uuid).await?;
     let result = conn
         .transaction(async |conn| {
             let mut stored = store::load(conn, id, true).await?;
@@ -258,7 +252,7 @@ async fn update(
         .await?;
     let (stored, errors) = result;
     if errors.is_empty() {
-        Ok(Redirect::to(&format!("/works/{}", stored.work_uuid)).into_response())
+        Ok(Redirect::to(&format!("/works/{}", stored.work_id)).into_response())
     } else {
         pages::render(&edit_page(user, &stored, Some(&values), &errors))
     }
@@ -268,10 +262,9 @@ async fn delete(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Instances.id(&mut conn, uuid).await?;
     conn.transaction(async |conn| store::delete(conn, id).await)
         .await?;
     Ok(Redirect::to("/").into_response())
@@ -281,10 +274,9 @@ async fn delete_work(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Works.id(&mut conn, uuid).await?;
     conn.transaction(async |conn| store::delete_work(conn, id).await)
         .await?;
     Ok(Redirect::to("/").into_response())
@@ -329,15 +321,14 @@ async fn new_item(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Instances.id(&mut conn, uuid).await?;
     let record = store::load(&mut conn, id, false).await?.record;
     pages::render(&ItemPage {
         user: Some(user),
         heading: "Add a copy",
-        action: format!("/instances/{uuid}/items"),
+        action: format!("/instances/{id}/items"),
         item: None,
         title: record.title,
         barcode: String::new(),
@@ -356,12 +347,11 @@ async fn add_item(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Form(form): Form<ItemForm>,
 ) -> Result<Response, AppError> {
     let details = form.into();
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Instances.id(&mut conn, uuid).await?;
     conn.transaction(async |conn| {
         circulation::add_item(conn, &state.config, id, &details, circulation::today()).await
     })
@@ -373,11 +363,11 @@ async fn edit_item(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
     let item: Item = items::table
-        .filter(items::uuid.eq(uuid))
+        .find(id)
         .select(Item::as_select())
         .first(&mut conn)
         .await
@@ -390,8 +380,8 @@ async fn edit_item(
     pages::render(&ItemPage {
         user: Some(user),
         heading: "Edit a copy",
-        action: format!("/items/{uuid}/edit"),
-        item: Some(uuid),
+        action: format!("/items/{id}/edit"),
+        item: Some(id),
         title,
         barcode: item.barcode,
         call_number: item.call_number,
@@ -405,12 +395,11 @@ async fn change_item(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Form(form): Form<ItemForm>,
 ) -> Result<Response, AppError> {
     let details = form.into();
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Items.id(&mut conn, uuid).await?;
     let instance_id = conn
         .transaction(async |conn| {
             circulation::change_item(conn, &state.config, id, &details, circulation::today()).await
@@ -423,10 +412,9 @@ async fn delete_item(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Items.id(&mut conn, uuid).await?;
     let instance_id = conn
         .transaction(async |conn| {
             circulation::delete_item(conn, &state.config, id, circulation::today()).await
@@ -437,12 +425,11 @@ async fn delete_item(
 
 async fn to_work(
     conn: &mut diesel_async::AsyncPgConnection,
-    instance_id: i64,
+    instance_id: Uuid,
 ) -> Result<Response, AppError> {
     let work: Uuid = instances::table
-        .inner_join(works::table)
-        .filter(instances::id.eq(instance_id))
-        .select(works::uuid)
+        .find(instance_id)
+        .select(instances::work_id)
         .first(conn)
         .await?;
     Ok(Redirect::to(&format!("/works/{work}")).into_response())

@@ -16,7 +16,7 @@ use serde::Deserialize;
 use time::Date;
 use uuid::Uuid;
 
-use super::{ids::Table, pages};
+use super::pages;
 use crate::{
     AppError, AppState,
     auth::User,
@@ -30,7 +30,7 @@ use crate::{
     circulation::{self, Item},
     db::Deadline,
     extract::{Path, Query},
-    schema::{agents, digital_files, holds, instances, items, loans, subjects, works},
+    schema::{agents, digital_files, holds, instances, items, loans, subjects},
 };
 
 pub fn router() -> Router<AppState> {
@@ -124,19 +124,17 @@ async fn agent(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Query(search): Query<Search>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let agent = find(&mut conn, uuid).await?;
-    if agent.uuid != uuid {
-        return Ok(Redirect::to(&format!("/agents/{}", agent.uuid)).into_response());
+    let agent = find(&mut conn, id).await?;
+    if agent.id != id {
+        return Ok(Redirect::to(&format!("/agents/{}", agent.id)).into_response());
     }
     let number = search.page.unwrap_or(1).max(1);
     let page = store::list(&mut conn, &Filter::Agent(agent.id), number).await?;
-    let edit = user
-        .librarian
-        .then(|| format!("/agents/{}/edit", agent.uuid));
+    let edit = user.librarian.then(|| format!("/agents/{}/edit", agent.id));
     let title = agent.title();
     pages::render(&List {
         edit,
@@ -148,13 +146,13 @@ async fn subject(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Query(search): Query<Search>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let (id, name, uri) = subjects::table
-        .filter(subjects::uuid.eq(uuid))
-        .select((subjects::id, subjects::term, subjects::uri))
+    let (name, uri) = subjects::table
+        .find(id)
+        .select((subjects::term, subjects::uri))
         .first(&mut conn)
         .await
         .optional()?
@@ -171,7 +169,7 @@ struct WorkPage {
     librarian: bool,
     /// Whether there is a bucket to upload files to
     has_bucket: bool,
-    uuid: Uuid,
+    id: Uuid,
     /// The first instance's, for the fields that describe the work
     record: Record,
     contributors: Vec<Link>,
@@ -184,7 +182,7 @@ struct WorkPage {
 }
 
 struct Link {
-    uuid: Uuid,
+    id: Uuid,
     name: String,
     note: String,
 }
@@ -202,7 +200,7 @@ pub struct Copy {
 }
 
 pub struct File {
-    pub uuid: Uuid,
+    pub id: Uuid,
     pub format: String,
     pub size: String,
 }
@@ -224,24 +222,24 @@ async fn work(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
     let conn = &mut *conn;
-    let stored = editions(conn, uuid).await?;
-    let ids: Vec<i64> = stored.iter().map(|stored| stored.instance_id).collect();
+    let stored = editions(conn, id).await?;
+    let ids: Vec<Uuid> = stored.iter().map(|stored| stored.instance_id).collect();
     let first = stored.first().ok_or(AppError::NotFound)?;
-    let (id, record) = (first.work_id, first.record.clone());
+    let record = first.record.clone();
     let cover = stored.iter().find_map(|stored| stored.cover);
     let mut copies = copies(conn, &ids, &user).await?;
     let mut files = digital(conn, &ids).await?;
-    let holds: Vec<i64> = holds::table
+    let holds: Vec<Uuid> = holds::table
         .filter(holds::user_id.eq(user.id))
         .filter(holds::instance_id.eq_any(&ids))
         .select(holds::instance_id)
         .load(conn)
         .await?;
-    let borrowed: Vec<i64> = loans::table
+    let borrowed: Vec<Uuid> = loans::table
         .inner_join(items::table)
         .filter(loans::user_id.eq(user.id))
         .filter(loans::returned_on.is_null())
@@ -274,7 +272,7 @@ async fn work(
         librarian: user.librarian,
         has_bucket: state.files.is_some(),
         user: Some(user),
-        uuid,
+        id,
         contributors: contributor_links(conn, id).await?,
         subjects: subject_links(conn, id).await?,
         language_tag: language::to_tag(&record.language).to_owned(),
@@ -287,10 +285,9 @@ async fn work(
 
 /// Loads all instances of a work. There are none if the work doesn't exist.
 pub async fn editions(conn: &mut AsyncPgConnection, work: Uuid) -> Result<Vec<Stored>, AppError> {
-    let ids: Vec<i64> = instances::table
-        .inner_join(works::table)
-        .filter(works::uuid.eq(work))
-        .order(instances::id)
+    let ids: Vec<Uuid> = instances::table
+        .filter(instances::work_id.eq(work))
+        .order((instances::created_at, instances::id))
         .select(instances::id)
         .load(conn)
         .await?;
@@ -299,15 +296,15 @@ pub async fn editions(conn: &mut AsyncPgConnection, work: Uuid) -> Result<Vec<St
 
 async fn contributor_links(
     conn: &mut AsyncPgConnection,
-    work_id: i64,
+    work_id: Uuid,
 ) -> Result<Vec<Link>, AppError> {
     use crate::{catalogue::record::ROLES, schema::contributions};
     let rows: Vec<(Uuid, String, String, String)> = contributions::table
         .inner_join(agents::table)
         .filter(contributions::work_id.eq(work_id))
-        .order(contributions::id)
+        .order(contributions::position)
         .select((
-            agents::uuid,
+            agents::id,
             agents::display_name,
             agents::dates,
             contributions::role,
@@ -329,8 +326,8 @@ async fn contributor_links(
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(uuid, name, dates, role)| Link {
-            uuid,
+        .map(|(id, name, dates, role)| Link {
+            id,
             name: if shared.contains(&name) {
                 with_dates(&name, &dates)
             } else {
@@ -341,35 +338,35 @@ async fn contributor_links(
         .collect())
 }
 
-async fn subject_links(conn: &mut AsyncPgConnection, work_id: i64) -> Result<Vec<Link>, AppError> {
+async fn subject_links(conn: &mut AsyncPgConnection, work_id: Uuid) -> Result<Vec<Link>, AppError> {
     use crate::schema::work_subjects;
     let rows: Vec<(Uuid, String, String)> = work_subjects::table
         .inner_join(subjects::table)
         .filter(work_subjects::work_id.eq(work_id))
-        .order(work_subjects::id)
-        .select((subjects::uuid, subjects::term, subjects::scheme))
+        .order(work_subjects::position)
+        .select((subjects::id, subjects::term, subjects::scheme))
         .load(conn)
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(uuid, name, note)| Link { uuid, name, note })
+        .map(|(id, name, note)| Link { id, name, note })
         .collect())
 }
 
 /// The copies of each instance that the user may know about.
 pub async fn copies(
     conn: &mut AsyncPgConnection,
-    instance_ids: &[i64],
+    instance_ids: &[Uuid],
     user: &User,
-) -> Result<HashMap<i64, Vec<Copy>>, AppError> {
+) -> Result<HashMap<Uuid, Vec<Copy>>, AppError> {
     let found: Vec<Item> = items::table
         .filter(items::instance_id.eq_any(instance_ids))
-        .order(items::id)
+        .order((items::created_at, items::id))
         .select(Item::as_select())
         .load(conn)
         .await?;
-    let ids: Vec<i64> = found.iter().map(|item| item.id).collect();
-    let due: HashMap<i64, Date> = loans::table
+    let ids: Vec<Uuid> = found.iter().map(|item| item.id).collect();
+    let due: HashMap<Uuid, Date> = loans::table
         .filter(loans::item_id.eq_any(&ids))
         .filter(loans::returned_on.is_null())
         .select((loans::item_id, loans::due_on))
@@ -377,14 +374,14 @@ pub async fn copies(
         .await?
         .into_iter()
         .collect();
-    let held: HashMap<i64, i64> = holds::table
+    let held: HashMap<Uuid, Uuid> = holds::table
         .filter(holds::item_id.eq_any(&ids))
         .select((holds::item_id.assume_not_null(), holds::user_id))
         .load(conn)
         .await?
         .into_iter()
         .collect();
-    let mut copies: HashMap<i64, Vec<Copy>> = HashMap::new();
+    let mut copies: HashMap<Uuid, Vec<Copy>> = HashMap::new();
     for item in found {
         // Members don't need to know about copies that are gone.
         if item.status == "withdrawn" && !user.librarian {
@@ -406,24 +403,24 @@ pub async fn copies(
 
 pub async fn digital(
     conn: &mut AsyncPgConnection,
-    instance_ids: &[i64],
-) -> Result<HashMap<i64, Vec<File>>, AppError> {
-    let rows: Vec<(i64, Uuid, String, i64)> = digital_files::table
+    instance_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<File>>, AppError> {
+    let rows: Vec<(Uuid, Uuid, String, i64)> = digital_files::table
         .filter(digital_files::instance_id.eq_any(instance_ids))
         .filter(digital_files::present)
-        .order(digital_files::id)
+        .order((digital_files::created_at, digital_files::id))
         .select((
             digital_files::instance_id.assume_not_null(),
-            digital_files::uuid,
+            digital_files::id,
             digital_files::object_key,
             digital_files::size,
         ))
         .load(conn)
         .await?;
-    let mut files: HashMap<i64, Vec<File>> = HashMap::new();
-    for (instance_id, uuid, key, size) in rows {
+    let mut files: HashMap<Uuid, Vec<File>> = HashMap::new();
+    for (instance_id, id, key, size) in rows {
         files.entry(instance_id).or_default().push(File {
-            uuid,
+            id,
             format: key
                 .rsplit_once('.')
                 .map_or("file", |(_, extension)| extension)
@@ -447,10 +444,9 @@ async fn marcxml(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Instances.id(&mut conn, uuid).await?;
     let stored = store::load(&mut conn, id, false).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/marcxml+xml".to_owned()),

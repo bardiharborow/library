@@ -567,7 +567,7 @@ async fn interrupted_jobs_are_retried_a_few_times() {
     };
     let interrupted = async |attempts: i32| {
         let mut conn = state.db.get().await.unwrap();
-        diesel::update(jobs_table::table.filter(jobs_table::uuid.eq(id)))
+        diesel::update(jobs_table::table.filter(jobs_table::id.eq(id)))
             .set((
                 jobs_table::state.eq("running"),
                 jobs_table::attempts.eq(attempts),

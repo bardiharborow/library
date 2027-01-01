@@ -32,16 +32,16 @@ pub enum Job {
     Lookup {
         query: Query,
         /// The instance to improve, or none to add one
-        instance_id: Option<i64>,
+        instance_id: Option<Uuid>,
         /// The work to add the instance to
-        work_id: Option<i64>,
+        work_id: Option<Uuid>,
     },
     /// Adds records from another catalogue.
     Import { xml: String },
     /// Finds new and changed files in the bucket.
     Scan,
     /// Downloads a cover for an instance.
-    Cover { instance_id: i64, url: Url },
+    Cover { instance_id: Uuid, url: Url },
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -53,7 +53,7 @@ pub struct LookupResult {
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportResult {
-    pub added: Vec<i64>,
+    pub added: Vec<Uuid>,
     /// Titles of records that were already here
     pub duplicates: Vec<String>,
     pub untitled: usize,
@@ -63,26 +63,26 @@ pub struct ImportResult {
 #[derive(Debug, Queryable, Selectable)]
 #[diesel(table_name = jobs, check_for_backend(diesel::pg::Pg))]
 pub struct Status {
-    pub uuid: Uuid,
+    pub id: Uuid,
     pub payload: Value,
     pub state: String,
     pub result: Option<Value>,
     pub error: String,
 }
 
-/// Adds a job to the queue, and returns the UUID for its page. Call [`AppState::new_job`]'s `notify_one` once it is committed.
+/// Adds a job to the queue, and returns its ID. Call [`AppState::new_job`]'s `notify_one` once it is committed.
 pub async fn add(conn: &mut AsyncPgConnection, job: &Job) -> Result<Uuid, AppError> {
     let payload = serde_json::to_value(job).context("failed to store a job")?;
     Ok(diesel::insert_into(jobs::table)
         .values(jobs::payload.eq(payload))
-        .returning(jobs::uuid)
+        .returning(jobs::id)
         .get_result(conn)
         .await?)
 }
 
-pub async fn status(conn: &mut AsyncPgConnection, uuid: Uuid) -> Result<Status, AppError> {
+pub async fn status(conn: &mut AsyncPgConnection, id: Uuid) -> Result<Status, AppError> {
     jobs::table
-        .filter(jobs::uuid.eq(uuid))
+        .find(id)
         .select(Status::as_select())
         .first(conn)
         .await
@@ -117,8 +117,8 @@ fn report(what: &str, error: &anyhow::Error) {
 pub async fn run_next(state: &AppState) -> anyhow::Result<bool> {
     #[derive(QueryableByName)]
     struct Claimed {
-        #[diesel(sql_type = sql_types::BigInt)]
-        id: i64,
+        #[diesel(sql_type = sql_types::Uuid)]
+        id: Uuid,
         #[diesel(sql_type = sql_types::Jsonb)]
         payload: Value,
         #[diesel(sql_type = sql_types::Integer)]
@@ -131,7 +131,7 @@ pub async fn run_next(state: &AppState) -> anyhow::Result<bool> {
                 run_at = now() + make_interval(secs => $1)
             WHERE id = (SELECT id FROM jobs
                 WHERE state IN ('queued', 'running') AND run_at <= now()
-                ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+                ORDER BY run_at, created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
             RETURNING id, payload, attempts",
         )
         .bind::<sql_types::Double, _>(LEASE.as_secs_f64())
@@ -169,14 +169,14 @@ pub async fn run_next(state: &AppState) -> anyhow::Result<bool> {
 }
 
 /// Only returns if it fails.
-async fn keep_lease(state: &AppState, id: i64) -> anyhow::Error {
+async fn keep_lease(state: &AppState, id: Uuid) -> anyhow::Error {
     loop {
         tokio::time::sleep(LEASE / 3).await;
         let renew = async {
             let mut conn = state.db.get().await?;
             sql_query("UPDATE jobs SET run_at = now() + make_interval(secs => $1) WHERE id = $2")
                 .bind::<sql_types::Double, _>(LEASE.as_secs_f64())
-                .bind::<sql_types::BigInt, _>(id)
+                .bind::<sql_types::Uuid, _>(id)
                 .execute(&mut conn)
                 .await?;
             anyhow::Ok(())
@@ -187,7 +187,7 @@ async fn keep_lease(state: &AppState, id: i64) -> anyhow::Error {
     }
 }
 
-async fn run(state: &AppState, id: i64, payload: Value) -> anyhow::Result<()> {
+async fn run(state: &AppState, id: Uuid, payload: Value) -> anyhow::Result<()> {
     match serde_json::from_value(payload).context("unknown job")? {
         Job::Lookup { query, .. } => {
             let result = lookup(state, &query).await?;
@@ -225,7 +225,7 @@ async fn run(state: &AppState, id: i64, payload: Value) -> anyhow::Result<()> {
 
 async fn finish(
     conn: &mut AsyncPgConnection,
-    id: i64,
+    id: Uuid,
     result: &impl Serialize,
 ) -> Result<(), AppError> {
     let result = serde_json::to_value(result).context("failed to store a job's result")?;

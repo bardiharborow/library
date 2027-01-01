@@ -10,6 +10,7 @@ use diesel::{
 };
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use time::{Date, Duration, OffsetDateTime};
+use uuid::Uuid;
 
 use crate::{
     AppError, Config,
@@ -27,10 +28,8 @@ pub const STATUSES: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = items, check_for_backend(diesel::pg::Pg))]
 pub struct Item {
-    pub id: i64,
-    /// For links
-    pub uuid: uuid::Uuid,
-    pub instance_id: i64,
+    pub id: Uuid,
+    pub instance_id: Uuid,
     pub barcode: String,
     pub call_number: String,
     pub location: String,
@@ -70,10 +69,10 @@ fn refuse<T>(message: impl Into<String>) -> Result<T, AppError> {
 pub async fn add_item(
     conn: &mut AsyncPgConnection,
     config: &Config,
-    instance_id: i64,
+    instance_id: Uuid,
     details: &ItemDetails,
     today: Date,
-) -> Result<i64, AppError> {
+) -> Result<Uuid, AppError> {
     lock(conn, instance_id).await?;
     check(details)?;
     let id = diesel::insert_into(items::table)
@@ -89,10 +88,10 @@ pub async fn add_item(
 pub async fn change_item(
     conn: &mut AsyncPgConnection,
     config: &Config,
-    id: i64,
+    id: Uuid,
     details: &ItemDetails,
     today: Date,
-) -> Result<i64, AppError> {
+) -> Result<Uuid, AppError> {
     let item = lock_item(conn, id).await?;
     check(details)?;
     if details.status != item.status && open_loan(conn, id).await?.is_some() {
@@ -114,9 +113,9 @@ pub async fn change_item(
 pub async fn delete_item(
     conn: &mut AsyncPgConnection,
     config: &Config,
-    id: i64,
+    id: Uuid,
     today: Date,
-) -> Result<i64, AppError> {
+) -> Result<Uuid, AppError> {
     let item = lock_item(conn, id).await?;
     if open_loan(conn, id).await?.is_some() {
         return refuse("This copy is on loan. Return it before deleting it.");
@@ -155,7 +154,7 @@ pub async fn lend(
     conn: &mut AsyncPgConnection,
     config: &Config,
     barcode: &str,
-    user_id: i64,
+    user_id: Uuid,
     today: Date,
 ) -> Result<Date, AppError> {
     let item = lock_barcode(conn, barcode).await?;
@@ -170,7 +169,7 @@ pub async fn lend(
     }
     // Afterwards, nobody is waiting unless every other copy is taken.
     allocate(conn, config, item.instance_id, today).await?;
-    let held_for: Option<(i64, String)> = holds::table
+    let held_for: Option<(Uuid, String)> = holds::table
         .inner_join(users::table)
         .filter(holds::item_id.eq(item.id))
         .select((users::id, users::name))
@@ -245,11 +244,11 @@ pub async fn give_back(
 pub async fn renew(
     conn: &mut AsyncPgConnection,
     config: &Config,
-    loan_id: i64,
-    user_id: i64,
+    loan_id: Uuid,
+    user_id: Uuid,
     today: Date,
 ) -> Result<Date, AppError> {
-    let item_id: i64 = loans::table
+    let item_id: Uuid = loans::table
         .find(loan_id)
         .filter(loans::user_id.eq(user_id))
         .select(loans::item_id)
@@ -292,8 +291,8 @@ pub async fn renew(
 pub async fn place_hold(
     conn: &mut AsyncPgConnection,
     config: &Config,
-    instance_id: i64,
-    user_id: i64,
+    instance_id: Uuid,
+    user_id: Uuid,
     today: Date,
 ) -> Result<(), AppError> {
     lock(conn, instance_id).await?;
@@ -334,8 +333,8 @@ pub async fn place_hold(
 pub async fn cancel_hold(
     conn: &mut AsyncPgConnection,
     config: &Config,
-    hold_id: i64,
-    user_id: i64,
+    hold_id: Uuid,
+    user_id: Uuid,
     today: Date,
 ) -> Result<(), AppError> {
     let hold = holds::table.find(hold_id);
@@ -357,7 +356,7 @@ pub async fn expire_holds(
     config: &Config,
     today: Date,
 ) -> Result<(), AppError> {
-    let instance_ids: Vec<i64> = holds::table
+    let instance_ids: Vec<Uuid> = holds::table
         .filter(holds::pickup_by.lt(today))
         .select(holds::instance_id)
         .distinct()
@@ -377,7 +376,7 @@ pub async fn expire_holds(
 async fn allocate(
     conn: &mut AsyncPgConnection,
     config: &Config,
-    instance_id: i64,
+    instance_id: Uuid,
     today: Date,
 ) -> Result<(), AppError> {
     diesel::delete(
@@ -387,14 +386,14 @@ async fn allocate(
     )
     .execute(conn)
     .await?;
-    let waiting: Vec<i64> = holds::table
+    let waiting: Vec<Uuid> = holds::table
         .filter(holds::instance_id.eq(instance_id))
         .filter(holds::item_id.is_null())
-        .order(holds::id)
+        .order((holds::created_at, holds::id))
         .select(holds::id)
         .load(conn)
         .await?;
-    let free: Vec<i64> = items::table
+    let free: Vec<Uuid> = items::table
         .filter(items::instance_id.eq(instance_id))
         .filter(items::status.eq("available"))
         .filter(not(exists(
@@ -405,7 +404,7 @@ async fn allocate(
         .filter(not(exists(
             holds::table.filter(holds::item_id.eq(items::id.nullable())),
         )))
-        .order(items::id)
+        .order((items::created_at, items::id))
         .select(items::id)
         .load(conn)
         .await?;
@@ -422,10 +421,10 @@ async fn allocate(
 }
 
 /// Makes whoever the copy was set aside for wait again.
-async fn release(conn: &mut AsyncPgConnection, item_id: i64) -> Result<(), AppError> {
+async fn release(conn: &mut AsyncPgConnection, item_id: Uuid) -> Result<(), AppError> {
     diesel::update(holds::table.filter(holds::item_id.eq(item_id)))
         .set((
-            holds::item_id.eq(None::<i64>),
+            holds::item_id.eq(None::<Uuid>),
             holds::pickup_by.eq(None::<Date>),
         ))
         .execute(conn)
@@ -433,7 +432,7 @@ async fn release(conn: &mut AsyncPgConnection, item_id: i64) -> Result<(), AppEr
     Ok(())
 }
 
-async fn open_loan(conn: &mut AsyncPgConnection, item_id: i64) -> Result<Option<i64>, AppError> {
+async fn open_loan(conn: &mut AsyncPgConnection, item_id: Uuid) -> Result<Option<Uuid>, AppError> {
     Ok(loans::table
         .filter(loans::item_id.eq(item_id))
         .filter(loans::returned_on.is_null())
@@ -443,12 +442,12 @@ async fn open_loan(conn: &mut AsyncPgConnection, item_id: i64) -> Result<Option<
         .optional()?)
 }
 
-async fn lock(conn: &mut AsyncPgConnection, instance_id: i64) -> Result<(), AppError> {
+async fn lock(conn: &mut AsyncPgConnection, instance_id: Uuid) -> Result<(), AppError> {
     instances::table
         .find(instance_id)
         .select(instances::id)
         .for_update()
-        .first::<i64>(conn)
+        .first::<Uuid>(conn)
         .await
         .optional()?
         .ok_or(AppError::NotFound)?;
@@ -467,7 +466,7 @@ async fn lock_barcode(conn: &mut AsyncPgConnection, barcode: &str) -> Result<Ite
 }
 
 /// Finds an item, and locks its instance.
-async fn lock_item(conn: &mut AsyncPgConnection, id: i64) -> Result<Item, AppError> {
+async fn lock_item(conn: &mut AsyncPgConnection, id: Uuid) -> Result<Item, AppError> {
     let instance_id = items::table
         .find(id)
         .select(items::instance_id)

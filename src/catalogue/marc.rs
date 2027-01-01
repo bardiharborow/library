@@ -4,6 +4,7 @@
 use std::fmt::Write;
 
 use quick_xml::escape::escape;
+use uuid::Uuid;
 
 use super::{
     Contributor, Identifier, Record, Subject,
@@ -299,21 +300,21 @@ fn control<'a>(record: &'a Element, tag: &str) -> &'a str {
         .map_or("", |field| &field.text)
 }
 
-/// Writes a collection of records, each with a control number.
-pub fn write<'a>(records: impl IntoIterator<Item = (i64, &'a Record)>) -> String {
+/// Writes a collection of records, each with its ID as the control number.
+pub fn write<'a>(records: impl IntoIterator<Item = (Uuid, &'a Record)>) -> String {
     let mut xml =
         format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<collection xmlns=\"{NAMESPACE}\">\n");
-    for (number, record) in records {
-        write_record(&mut xml, number, record);
+    for (id, record) in records {
+        write_record(&mut xml, id, record);
     }
     xml.push_str("</collection>\n");
     xml
 }
 
-fn write_record(xml: &mut String, number: i64, record: &Record) {
+fn write_record(xml: &mut String, id: Uuid, record: &Record) {
     // A new, monographic text in Unicode, described without ISBD punctuation.
     xml.push_str("<record>\n  <leader>     nam a22     uc 4500</leader>\n");
-    let _ = writeln!(xml, "  <controlfield tag=\"001\">{number}</controlfield>");
+    let _ = writeln!(xml, "  <controlfield tag=\"001\">{id}</controlfield>");
     let year: String = record
         .published
         .chars()
@@ -510,7 +511,7 @@ mod tests {
             title: "Untitled".to_owned(),
             ..Record::default()
         };
-        let xml = write([(1, &sample()), (2, &special), (3, &minimal)]);
+        let xml = write([&sample(), &special, &minimal].map(|record| (Uuid::nil(), record)));
         let read: Vec<_> = read(&xml).unwrap().into_iter().map(|(r, _)| r).collect();
         assert_eq!(read, [sample(), special, minimal]);
 

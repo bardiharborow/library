@@ -15,7 +15,7 @@ use serde_json::Value;
 use url::Url;
 use uuid::Uuid;
 
-use super::{ids::Table, pages};
+use super::{browse, pages};
 use crate::{
     AppError, AppState,
     auth::User,
@@ -72,9 +72,8 @@ async fn form(
 ) -> Result<Response, AppError> {
     let mut title = String::new();
     let (mut by, mut value) = ("isbn", String::new());
-    if let Some(uuid) = target.instance {
+    if let Some(id) = target.instance {
         let mut conn = deadline.connection(&state).await?;
-        let id = Table::Instances.id(&mut conn, uuid).await?;
         let record = store::load(&mut conn, id, false).await?.record;
         (by, value) = ["isbn", "lccn"]
             .into_iter()
@@ -120,19 +119,21 @@ async fn start(
             });
         }
     };
-    let job = {
+    {
         let mut conn = deadline.connection(&state).await?;
-        Job::Lookup {
-            query,
-            instance_id: match target.instance {
-                Some(uuid) => Some(Table::Instances.id(&mut conn, uuid).await?),
-                None => None,
-            },
-            work_id: match target.work {
-                Some(uuid) => Some(Table::Works.id(&mut conn, uuid).await?),
-                None => None,
-            },
+        if let Some(id) = target.instance {
+            store::load(&mut conn, id, false).await?;
         }
+        if let Some(id) = target.work
+            && browse::editions(&mut conn, id).await?.is_empty()
+        {
+            return Err(AppError::NotFound);
+        }
+    }
+    let job = Job::Lookup {
+        query,
+        instance_id: target.instance,
+        work_id: target.work,
     };
     queue(&state, deadline, &job).await
 }
@@ -140,9 +141,9 @@ async fn start(
 /// Adds a job, and shows its progress.
 pub async fn queue(state: &AppState, deadline: Deadline, job: &Job) -> Result<Response, AppError> {
     let mut conn = deadline.connection(state).await?;
-    let uuid = jobs::add(&mut conn, job).await?;
+    let id = jobs::add(&mut conn, job).await?;
     state.new_job.notify_one();
-    Ok(Redirect::to(&format!("/jobs/{uuid}")).into_response())
+    Ok(Redirect::to(&format!("/jobs/{id}")).into_response())
 }
 
 #[derive(Template)]
@@ -246,11 +247,11 @@ async fn show(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Query(which): Query<Which>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let status = jobs::status(&mut conn, uuid).await?;
+    let status = jobs::status(&mut conn, id).await?;
     let job = job_of(&status)?;
     let done = status.state == "done";
     if done
@@ -265,7 +266,7 @@ async fn show(
         if by_title && which.r#match.is_none() && candidates.len() > 1 {
             return pages::render(&MatchesPage {
                 user: Some(user),
-                job: status.uuid,
+                job: status.id,
                 matches: matches(candidates),
             });
         }
@@ -283,7 +284,7 @@ async fn show(
         choices.extend(cover_choice(&state, &candidates_used, cover));
         return pages::render(&MergePage {
             user: Some(user),
-            job: status.uuid,
+            job: status.id,
             adding: instance_id.is_none(),
             found: candidates.len(),
             errors: errors
@@ -431,8 +432,8 @@ fn cover_choice(
     };
     let mut options: Vec<_> = current
         .into_iter()
-        .map(|uuid| {
-            let picture = format!("/covers/{uuid}");
+        .map(|id| {
+            let picture = format!("/covers/{id}");
             option("current".to_owned(), "Current cover", picture)
         })
         .collect();
@@ -470,13 +471,13 @@ async fn apply(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Form(picks): Form<HashMap<String, String>>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
     let work = conn
         .transaction(async |conn| {
-            let status = jobs::status(conn, uuid).await?;
+            let status = jobs::status(conn, id).await?;
             let Job::Lookup {
                 instance_id,
                 work_id,
@@ -545,7 +546,7 @@ async fn apply(
                     jobs::add(conn, &Job::Cover { instance_id, url }).await?;
                 }
             }
-            Ok(store::load(conn, instance_id, false).await?.work_uuid)
+            Ok(store::load(conn, instance_id, false).await?.work_id)
         })
         .await?;
     // In case there is a cover to download.

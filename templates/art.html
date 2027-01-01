@@ -1,12 +1,12 @@
 {# A cover, or one made up from the title for books that have none. The frame always has the same
    size, so that nothing moves when a picture loads. Colors are in style.css, because the policy
    in src/routes/pages.rs allows no inline styles. #}
-{% macro art(cover, uuid, title, alt, lazy, main) %}
+{% macro art(cover, id, title, alt, lazy, main) %}
 <div class="art">
 {%- if let Some(cover) = cover -%}
 <img src="/covers/{{ cover }}" alt="{{ alt }}" {% if lazy %}loading="lazy"{% endif %} {% if main %}fetchpriority="high"{% endif %}>
 {%- else -%}
-{%- let made = crate::routes::pages::MadeCover::new(uuid, title) -%}
+{%- let made = crate::routes::pages::MadeCover::new(id, title) -%}
 <div class="made paint-{{ made.paint }} {{ made.size }}" aria-hidden="true">
 <svg viewBox="0 0 200 300" preserveAspectRatio="xMidYMax slice">
 {%- match made.drawing -%}

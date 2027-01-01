@@ -382,7 +382,7 @@ async fn sessions_end() {
     app::jobs::clean_up(&state).await.unwrap();
     assert_eq!(bob.get("/account").await.status, StatusCode::OK);
     let mut conn = state.db.get().await.unwrap();
-    let left: Vec<i64> = sessions::table
+    let left: Vec<uuid::Uuid> = sessions::table
         .select(sessions::user_id)
         .load(&mut conn)
         .await

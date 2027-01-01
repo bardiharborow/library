@@ -12,7 +12,7 @@
   <div class="field"><label for="member">Member</label>
     <select id="member" name="member" required>
       <option value="">Choose a member</option>
-      {% for (id, name, email) in members %}<option value="{{ id }}" {% if *id == member %}selected{% endif %}>{{ name }}{% if !email.is_empty() %} ({{ email }}){% endif %}</option>{% endfor %}
+      {% for (id, name, email) in members %}<option value="{{ id }}" {% if Some(*id) == member.as_ref() %}selected{% endif %}>{{ name }}{% if !email.is_empty() %} ({{ email }}){% endif %}</option>{% endfor %}
     </select>
     <p class="hint">People appear here once they have signed in.</p></div>
   <div class="field"><label for="lend-barcode">Barcode</label><input id="lend-barcode" name="barcode" required autocomplete="off"></div>

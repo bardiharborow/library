@@ -14,6 +14,7 @@ use axum::http::StatusCode;
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use time::{Date, Duration, macros::date};
+use uuid::Uuid;
 
 use common::{sign_in, test_config, test_state};
 
@@ -29,7 +30,7 @@ fn copy(barcode: &str) -> ItemDetails {
 }
 
 /// Adds an instance with a copy for each barcode.
-async fn stock(conn: &mut AsyncPgConnection, state: &AppState, barcodes: &[&str]) -> i64 {
+async fn stock(conn: &mut AsyncPgConnection, state: &AppState, barcodes: &[&str]) -> Uuid {
     let record = Record {
         title: "Emma".to_owned(),
         ..Record::default()
@@ -64,7 +65,7 @@ fn refused<T: std::fmt::Debug>(result: Result<T, AppError>, message: &str) {
 }
 
 /// Filters by member, because other tests can commit loans.
-async fn loan_of(conn: &mut AsyncPgConnection, user_id: i64) -> i64 {
+async fn loan_of(conn: &mut AsyncPgConnection, user_id: Uuid) -> Uuid {
     loans::table
         .filter(loans::user_id.eq(user_id))
         .select(loans::id)
@@ -74,10 +75,10 @@ async fn loan_of(conn: &mut AsyncPgConnection, user_id: i64) -> i64 {
 }
 
 /// Pairs of a member and the copy set aside for them.
-async fn queue(conn: &mut AsyncPgConnection) -> Vec<(i64, Option<String>)> {
+async fn queue(conn: &mut AsyncPgConnection) -> Vec<(Uuid, Option<String>)> {
     holds::table
         .left_join(items::table)
-        .order(holds::id)
+        .order((holds::created_at, holds::id))
         .select((holds::user_id, items::barcode.nullable()))
         .load(conn)
         .await
@@ -98,7 +99,7 @@ async fn copies_are_lent_renewed_and_returned() {
         "No copy has this barcode",
     );
     refused(
-        attempt!(conn, lend(config, "1", 0, TODAY)),
+        attempt!(conn, lend(config, "1", Uuid::nil(), TODAY)),
         "Choose a member",
     );
     let due = attempt!(conn, lend(config, "1", ada, TODAY)).unwrap();
@@ -212,7 +213,7 @@ async fn copies_move_on_when_plans_change() {
     assert_eq!(queue(conn).await[1], (bob, Some("2".to_owned())));
 
     // A copy that goes missing leaves its hold waiting.
-    let one: i64 = items::table
+    let one: Uuid = items::table
         .filter(items::barcode.eq("1"))
         .select(items::id)
         .first(conn)
@@ -228,8 +229,8 @@ async fn copies_move_on_when_plans_change() {
     );
 
     // Cancelling passes the copy on.
-    let ids: Vec<i64> = holds::table
-        .order(holds::id)
+    let ids: Vec<Uuid> = holds::table
+        .order((holds::created_at, holds::id))
         .select(holds::id)
         .load(conn)
         .await
@@ -266,9 +267,9 @@ async fn copies_are_deleted_with_their_past_loans() {
     let config = &state.config;
     let conn = &mut *state.db.get().await.unwrap();
     let emma = stock(conn, &state, &["1", "2"]).await;
-    let ids: Vec<i64> = items::table
+    let ids: Vec<Uuid> = items::table
         .filter(items::instance_id.eq(emma))
-        .order(items::id)
+        .order((items::created_at, items::id))
         .select(items::id)
         .load(conn)
         .await
@@ -289,7 +290,7 @@ async fn copies_are_deleted_with_their_past_loans() {
     let instance = attempt!(conn, delete_item(config, ids[0], TODAY)).unwrap();
     assert_eq!(instance, emma);
     assert_eq!(queue(conn).await, [(bob, Some("2".to_owned()))]);
-    let left: Vec<i64> = loans::table
+    let left: Vec<Uuid> = loans::table
         .filter(loans::user_id.eq(ada))
         .select(loans::item_id)
         .load(conn)
@@ -364,7 +365,7 @@ async fn a_copy_is_only_lent_once_at_a_time() {
     }
 
     // The database refuses too, without the checks in the code.
-    let item: i64 = items::table
+    let item: Uuid = items::table
         .filter(items::barcode.eq(&name))
         .select(items::id)
         .first(&mut conn)
@@ -388,7 +389,7 @@ async fn a_copy_is_only_lent_once_at_a_time() {
         .execute(&mut conn)
         .await
         .unwrap();
-    let work: i64 = instances::table
+    let work: Uuid = instances::table
         .find(instance)
         .select(instances::work_id)
         .first(&mut conn)
@@ -428,9 +429,7 @@ async fn the_pages_work_together() {
     let ada = sign_in(&state, "ada", false).await;
     let emma = {
         let mut conn = state.db.get().await.unwrap();
-        let id = stock(&mut conn, &state, &[]).await;
-        let uuid = instances::table.find(id).select(instances::uuid);
-        uuid.first::<uuid::Uuid>(&mut conn).await.unwrap()
+        stock(&mut conn, &state, &[]).await
     };
     let form = [
         ("barcode", " 42 "),

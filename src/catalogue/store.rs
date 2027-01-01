@@ -13,7 +13,7 @@ use super::{Candidate, Contributor, Field, Identifier, Record, Subject, record};
 use crate::{
     AppError,
     schema::{
-        agents, contributions, covers, identifiers, instances, items, source_records, subjects,
+        agents, contributions, identifiers, instances, items, source_records, subjects,
         work_subjects, works,
     },
 };
@@ -27,12 +27,9 @@ pub type Sources = BTreeMap<String, String>;
 /// A record with its place in the database.
 #[derive(Debug, Clone)]
 pub struct Stored {
-    pub instance_id: i64,
-    pub work_id: i64,
-    /// For links
-    pub instance_uuid: Uuid,
-    pub work_uuid: Uuid,
-    /// The UUID of its picture
+    pub instance_id: Uuid,
+    pub work_id: Uuid,
+    /// The ID of its picture
     pub cover: Option<Uuid>,
     pub record: Record,
     pub sources: Sources,
@@ -42,7 +39,7 @@ pub struct Stored {
 #[diesel(table_name = works, check_for_backend(diesel::pg::Pg))]
 struct WorkRow {
     #[diesel(skip_insertion)]
-    id: i64,
+    id: Uuid,
     title: String,
     subtitle: String,
     language: String,
@@ -56,8 +53,8 @@ struct WorkRow {
 #[diesel(table_name = instances, check_for_backend(diesel::pg::Pg))]
 struct InstanceRow {
     #[diesel(skip_insertion)]
-    id: i64,
-    work_id: i64,
+    id: Uuid,
+    work_id: Uuid,
     responsibility: String,
     edition: String,
     publisher: String,
@@ -70,7 +67,7 @@ struct InstanceRow {
 }
 
 impl WorkRow {
-    fn new(id: i64, record: &Record, sources: &Sources) -> Self {
+    fn new(id: Uuid, record: &Record, sources: &Sources) -> Self {
         let record = record.clone();
         Self {
             id,
@@ -86,7 +83,7 @@ impl WorkRow {
 }
 
 impl InstanceRow {
-    fn new(id: i64, work_id: i64, record: &Record, sources: &Sources) -> Self {
+    fn new(id: Uuid, work_id: Uuid, record: &Record, sources: &Sources) -> Self {
         let record = record.clone();
         Self {
             id,
@@ -130,14 +127,14 @@ pub async fn create(
     conn: &mut AsyncPgConnection,
     record: &Record,
     sources: &Sources,
-    work_id: Option<i64>,
-) -> Result<i64, AppError> {
+    work_id: Option<Uuid>,
+) -> Result<Uuid, AppError> {
     let work_id = if let Some(id) = work_id {
         lock_work(conn, id).await?;
         id
     } else {
         let id = diesel::insert_into(works::table)
-            .values(WorkRow::new(0, record, sources))
+            .values(WorkRow::new(Uuid::nil(), record, sources))
             .returning(works::id)
             .get_result(conn)
             .await?;
@@ -145,7 +142,7 @@ pub async fn create(
         id
     };
     let instance_id = diesel::insert_into(instances::table)
-        .values(InstanceRow::new(0, work_id, record, sources))
+        .values(InstanceRow::new(Uuid::nil(), work_id, record, sources))
         .returning(instances::id)
         .get_result(conn)
         .await?;
@@ -185,7 +182,7 @@ pub async fn update(conn: &mut AsyncPgConnection, stored: &Stored) -> Result<(),
 /// Loads an instance. Lock it to change it, so that concurrent edits aren't lost.
 pub async fn load(
     conn: &mut AsyncPgConnection,
-    instance_id: i64,
+    instance_id: Uuid,
     lock: bool,
 ) -> Result<Stored, AppError> {
     if lock {
@@ -205,34 +202,34 @@ pub async fn load(
 }
 
 /// Loads instances in the order given, leaving out any that don't exist.
-pub async fn load_many(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<Vec<Stored>, AppError> {
-    let rows: Vec<(InstanceRow, Uuid, WorkRow, Uuid, Option<Uuid>)> = instances::table
+pub async fn load_many(
+    conn: &mut AsyncPgConnection,
+    ids: &[Uuid],
+) -> Result<Vec<Stored>, AppError> {
+    let rows: Vec<(InstanceRow, WorkRow, Option<Uuid>)> = instances::table
         .inner_join(works::table)
-        .left_join(covers::table)
         .filter(instances::id.eq_any(ids))
         .select((
             InstanceRow::as_select(),
-            instances::uuid,
             WorkRow::as_select(),
-            works::uuid,
-            covers::uuid.nullable(),
+            instances::cover_id,
         ))
         .load(conn)
         .await?;
-    let work_ids: Vec<i64> = rows.iter().map(|(_, _, work, ..)| work.id).collect();
+    let work_ids: Vec<Uuid> = rows.iter().map(|(_, work, _)| work.id).collect();
     let contributors = contributors(conn, &work_ids).await?;
-    let mut subjects: HashMap<i64, Vec<Subject>> = HashMap::new();
+    let mut subjects: HashMap<Uuid, Vec<Subject>> = HashMap::new();
     for (work_id, scheme, term, uri) in work_subjects::table
         .inner_join(subjects::table)
         .filter(work_subjects::work_id.eq_any(&work_ids))
-        .order(work_subjects::id)
+        .order(work_subjects::position)
         .select((
             work_subjects::work_id,
             subjects::scheme,
             subjects::term,
             subjects::uri,
         ))
-        .load::<(i64, String, String, String)>(conn)
+        .load::<(Uuid, String, String, String)>(conn)
         .await?
     {
         subjects
@@ -240,16 +237,16 @@ pub async fn load_many(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<Vec<
             .or_default()
             .push(Subject { scheme, term, uri });
     }
-    let mut found: HashMap<i64, Vec<Identifier>> = HashMap::new();
+    let mut found: HashMap<Uuid, Vec<Identifier>> = HashMap::new();
     for (id, scheme, value) in identifiers::table
         .filter(identifiers::instance_id.eq_any(ids))
-        .order(identifiers::id)
+        .order(identifiers::position)
         .select((
             identifiers::instance_id,
             identifiers::scheme,
             identifiers::value,
         ))
-        .load::<(i64, String, String)>(conn)
+        .load::<(Uuid, String, String)>(conn)
         .await?
     {
         found
@@ -260,7 +257,7 @@ pub async fn load_many(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<Vec<
 
     let mut stored: Vec<Stored> = rows
         .into_iter()
-        .map(|(instance, instance_uuid, work, work_uuid, cover)| {
+        .map(|(instance, work, cover)| {
             let mut sources = Sources::new();
             for value in [work.sources, instance.sources] {
                 sources.extend(serde_json::from_value::<Sources>(value).unwrap_or_default());
@@ -268,8 +265,6 @@ pub async fn load_many(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<Vec<
             Stored {
                 instance_id: instance.id,
                 work_id: work.id,
-                instance_uuid,
-                work_uuid,
                 cover,
                 sources,
                 record: Record {
@@ -300,13 +295,13 @@ pub async fn load_many(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<Vec<
 
 async fn contributors(
     conn: &mut AsyncPgConnection,
-    work_ids: &[i64],
-) -> Result<HashMap<i64, Vec<Contributor>>, AppError> {
-    let mut found: HashMap<i64, Vec<Contributor>> = HashMap::new();
+    work_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Contributor>>, AppError> {
+    let mut found: HashMap<Uuid, Vec<Contributor>> = HashMap::new();
     for (work_id, role, kind, name, dates, uri, display_name) in contributions::table
         .inner_join(agents::table)
         .filter(contributions::work_id.eq_any(work_ids))
-        .order(contributions::id)
+        .order((contributions::work_id, contributions::position))
         .select((
             contributions::work_id,
             contributions::role,
@@ -316,7 +311,7 @@ async fn contributors(
             agents::uri,
             agents::display_name,
         ))
-        .load::<(i64, String, String, String, String, String, String)>(conn)
+        .load::<(Uuid, String, String, String, String, String, String)>(conn)
         .await?
     {
         found.entry(work_id).or_default().push(Contributor {
@@ -334,7 +329,7 @@ async fn contributors(
 /// Keeps a record from elsewhere, replacing an older version of it.
 pub async fn keep_original(
     conn: &mut AsyncPgConnection,
-    instance_id: i64,
+    instance_id: Uuid,
     candidate: &Candidate,
 ) -> Result<(), AppError> {
     // Postgres can't store this character.
@@ -364,7 +359,10 @@ pub async fn keep_original(
 }
 
 /// Finds instances that share an ISBN or LCCN with a record.
-pub async fn matching(conn: &mut AsyncPgConnection, record: &Record) -> Result<Vec<i64>, AppError> {
+pub async fn matching(
+    conn: &mut AsyncPgConnection,
+    record: &Record,
+) -> Result<Vec<Uuid>, AppError> {
     let mut found = Vec::new();
     for scheme in ["isbn", "lccn"] {
         let values: Vec<_> = record
@@ -378,7 +376,7 @@ pub async fn matching(conn: &mut AsyncPgConnection, record: &Record) -> Result<V
                 .filter(identifiers::scheme.eq(scheme))
                 .filter(identifiers::value.eq_any(values))
                 .select(identifiers::instance_id)
-                .load::<i64>(conn)
+                .load::<Uuid>(conn)
                 .await?,
         );
     }
@@ -388,7 +386,7 @@ pub async fn matching(conn: &mut AsyncPgConnection, record: &Record) -> Result<V
 }
 
 /// Deletes an instance, and its work if that was the only one.
-pub async fn delete(conn: &mut AsyncPgConnection, instance_id: i64) -> Result<(), AppError> {
+pub async fn delete(conn: &mut AsyncPgConnection, instance_id: Uuid) -> Result<(), AppError> {
     let stored = load(conn, instance_id, true).await?;
     if !delete_instances(conn, &[instance_id]).await? {
         return Err(AppError::Conflict(
@@ -411,9 +409,9 @@ pub async fn delete(conn: &mut AsyncPgConnection, instance_id: i64) -> Result<()
 }
 
 /// Deletes a work and all its instances.
-pub async fn delete_work(conn: &mut AsyncPgConnection, work_id: i64) -> Result<(), AppError> {
+pub async fn delete_work(conn: &mut AsyncPgConnection, work_id: Uuid) -> Result<(), AppError> {
     lock_work(conn, work_id).await?;
-    let ids: Vec<i64> = instances::table
+    let ids: Vec<Uuid> = instances::table
         .filter(instances::work_id.eq(work_id))
         .select(instances::id)
         .load(conn)
@@ -431,14 +429,14 @@ pub async fn delete_work(conn: &mut AsyncPgConnection, work_id: i64) -> Result<(
 }
 
 /// Does nothing and returns false if there are copies, which may be on loan. Lock the work first.
-async fn delete_instances(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<bool, AppError> {
+async fn delete_instances(conn: &mut AsyncPgConnection, ids: &[Uuid]) -> Result<bool, AppError> {
     // Otherwise, a copy could be added after they are counted. See `circulation`.
     instances::table
         .filter(instances::id.eq_any(ids))
         .order(instances::id)
         .select(instances::id)
         .for_update()
-        .load::<i64>(conn)
+        .load::<Uuid>(conn)
         .await?;
     let copies: i64 = items::table
         .filter(items::instance_id.eq_any(ids))
@@ -454,12 +452,12 @@ async fn delete_instances(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<b
     Ok(true)
 }
 
-async fn lock_work(conn: &mut AsyncPgConnection, id: i64) -> Result<(), AppError> {
+async fn lock_work(conn: &mut AsyncPgConnection, id: Uuid) -> Result<(), AppError> {
     works::table
         .find(id)
         .select(works::id)
         .for_update()
-        .first::<i64>(conn)
+        .first::<Uuid>(conn)
         .await
         .optional()?
         .ok_or(AppError::NotFound)?;
@@ -468,14 +466,14 @@ async fn lock_work(conn: &mut AsyncPgConnection, id: i64) -> Result<(), AppError
 
 async fn write_lists(
     conn: &mut AsyncPgConnection,
-    work_id: i64,
+    work_id: Uuid,
     record: &Record,
 ) -> Result<(), AppError> {
     diesel::delete(contributions::table.filter(contributions::work_id.eq(work_id)))
         .execute(conn)
         .await?;
-    for contributor in &record.contributors {
-        let agent_id: i64 = diesel::insert_into(agents::table)
+    for (position, contributor) in (0..).zip(&record.contributors) {
+        let agent_id: Uuid = diesel::insert_into(agents::table)
             .values((
                 agents::kind.eq(&contributor.kind),
                 agents::name.eq(contributor.heading()),
@@ -490,7 +488,7 @@ async fn write_lists(
                 agents::uri.eq(sql("COALESCE(NULLIF(excluded.uri, ''), agents.uri)")),
                 agents::dates.eq(sql("COALESCE(NULLIF(excluded.dates, ''), agents.dates)")),
             ))
-            .returning(sql::<sql_types::BigInt>(
+            .returning(sql::<sql_types::Uuid>(
                 "COALESCE(agents.merged_into, agents.id)",
             ))
             .get_result(conn)
@@ -500,6 +498,7 @@ async fn write_lists(
                 contributions::work_id.eq(work_id),
                 contributions::agent_id.eq(agent_id),
                 contributions::role.eq(&contributor.role),
+                contributions::position.eq(position),
             ))
             .on_conflict_do_nothing()
             .execute(conn)
@@ -509,8 +508,8 @@ async fn write_lists(
     diesel::delete(work_subjects::table.filter(work_subjects::work_id.eq(work_id)))
         .execute(conn)
         .await?;
-    for subject in &record.subjects {
-        let subject_id: i64 = diesel::insert_into(subjects::table)
+    for (position, subject) in (0..).zip(&record.subjects) {
+        let subject_id: Uuid = diesel::insert_into(subjects::table)
             .values((
                 subjects::scheme.eq(&subject.scheme),
                 subjects::term.eq(&subject.term),
@@ -526,6 +525,7 @@ async fn write_lists(
             .values((
                 work_subjects::work_id.eq(work_id),
                 work_subjects::subject_id.eq(subject_id),
+                work_subjects::position.eq(position),
             ))
             .on_conflict_do_nothing()
             .execute(conn)
@@ -536,7 +536,7 @@ async fn write_lists(
 
 async fn write_identifiers(
     conn: &mut AsyncPgConnection,
-    instance_id: i64,
+    instance_id: Uuid,
     record: &Record,
 ) -> Result<(), AppError> {
     diesel::delete(identifiers::table.filter(identifiers::instance_id.eq(instance_id)))
@@ -545,11 +545,13 @@ async fn write_identifiers(
     let rows: Vec<_> = record
         .identifiers
         .iter()
-        .map(|identifier| {
+        .zip(0..)
+        .map(|(identifier, position)| {
             (
                 identifiers::instance_id.eq(instance_id),
                 identifiers::scheme.eq(&identifier.scheme),
                 identifiers::value.eq(&identifier.value),
+                identifiers::position.eq(position),
             )
         })
         .collect();
@@ -561,7 +563,7 @@ async fn write_identifiers(
 }
 
 /// Updates what searches find. Matches in the title rank highest.
-pub(super) async fn index(conn: &mut AsyncPgConnection, work_id: i64) -> Result<(), AppError> {
+pub(super) async fn index(conn: &mut AsyncPgConnection, work_id: Uuid) -> Result<(), AppError> {
     sql_query(
         "INSERT INTO work_search (work_id, document)
         SELECT id,
@@ -585,7 +587,7 @@ pub(super) async fn index(conn: &mut AsyncPgConnection, work_id: i64) -> Result<
         FROM works WHERE id = $1
         ON CONFLICT (work_id) DO UPDATE SET document = excluded.document",
     )
-    .bind::<sql_types::BigInt, _>(work_id)
+    .bind::<sql_types::Uuid, _>(work_id)
     .execute(conn)
     .await?;
     Ok(())
@@ -596,14 +598,14 @@ pub(super) async fn index(conn: &mut AsyncPgConnection, work_id: i64) -> Result<
 pub enum Filter {
     All,
     Search(String),
-    Agent(i64),
-    Subject(i64),
+    Agent(Uuid),
+    Subject(Uuid),
 }
 
 /// A line in a list of works.
 #[derive(Debug, Clone)]
 pub struct Summary {
-    pub uuid: Uuid,
+    pub id: Uuid,
     pub title: String,
     pub subtitle: String,
     pub contributors: Vec<Contributor>,
@@ -627,10 +629,8 @@ pub async fn list(
 ) -> Result<Page, AppError> {
     #[derive(QueryableByName)]
     struct Row {
-        #[diesel(sql_type = sql_types::BigInt)]
-        id: i64,
         #[diesel(sql_type = sql_types::Uuid)]
-        uuid: Uuid,
+        id: Uuid,
         #[diesel(sql_type = sql_types::Text)]
         title: String,
         #[diesel(sql_type = sql_types::Text)]
@@ -643,45 +643,45 @@ pub async fn list(
 
     // $1 is text and $2 an ID, whichever the filter needs.
     let (condition, text, id) = match filter {
-        Filter::All => ("$1 = '' AND $2 = 0", String::new(), 0),
+        Filter::All => ("$1 = '' AND $2 IS NULL", String::new(), None),
         Filter::Search(query) => (
-            "$2 = 0 AND id IN (SELECT work_id FROM work_search
+            "$2 IS NULL AND id IN (SELECT work_id FROM work_search
                 WHERE document @@ websearch_to_tsquery('simple', unaccent($1)))",
             search_text(query),
-            0,
+            None,
         ),
         Filter::Agent(id) => (
             "$1 = '' AND id IN (SELECT work_id FROM contributions WHERE agent_id = $2)",
             String::new(),
-            *id,
+            Some(*id),
         ),
         Filter::Subject(id) => (
             "$1 = '' AND id IN (SELECT work_id FROM work_subjects WHERE subject_id = $2)",
             String::new(),
-            *id,
+            Some(*id),
         ),
     };
     let order = if matches!(filter, Filter::Search(_)) {
         "(SELECT ts_rank(document, websearch_to_tsquery('simple', unaccent($1)))
-            FROM work_search WHERE work_id = works.id) DESC, id DESC"
+            FROM work_search WHERE work_id = works.id) DESC, created_at DESC, id DESC"
     } else {
-        "id DESC"
+        "created_at DESC, id DESC"
     };
     let offset = page.max(1).saturating_sub(1).saturating_mul(PAGE_SIZE);
     let rows: Vec<Row> = sql_query(format!(
-        "SELECT id, uuid, title, subtitle, count(*) OVER () AS total,
-            (SELECT covers.uuid FROM instances JOIN covers ON covers.id = cover_id
-                WHERE work_id = works.id ORDER BY instances.id LIMIT 1) AS cover
+        "SELECT id, title, subtitle, count(*) OVER () AS total,
+            (SELECT cover_id FROM instances WHERE work_id = works.id AND cover_id IS NOT NULL
+                ORDER BY instances.created_at, instances.id LIMIT 1) AS cover
         FROM works
         WHERE {condition} ORDER BY {order} LIMIT {PAGE_SIZE} OFFSET $3"
     ))
     .bind::<sql_types::Text, _>(text)
-    .bind::<sql_types::BigInt, _>(id)
+    .bind::<sql_types::Nullable<sql_types::Uuid>, _>(id)
     .bind::<sql_types::BigInt, _>(offset)
     .load(conn)
     .await?;
 
-    let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
     let mut contributors = contributors(conn, &ids).await?;
     Ok(Page {
         total: rows.first().map_or(0, |row| row.total),
@@ -689,7 +689,7 @@ pub async fn list(
             .into_iter()
             .map(|row| Summary {
                 contributors: contributors.remove(&row.id).unwrap_or_default(),
-                uuid: row.uuid,
+                id: row.id,
                 title: row.title,
                 subtitle: row.subtitle,
                 cover: row.cover,

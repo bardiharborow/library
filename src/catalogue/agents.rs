@@ -15,8 +15,7 @@ use crate::{
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = agents, check_for_backend(diesel::pg::Pg))]
 pub struct Agent {
-    pub id: i64,
-    pub uuid: Uuid,
+    pub id: Uuid,
     /// With the dates
     pub name: String,
     pub dates: String,
@@ -24,16 +23,14 @@ pub struct Agent {
     /// What a librarian chose to show. Empty to make it from the name.
     pub preferred_name: String,
     pub display_name: String,
-    merged_into: Option<i64>,
+    merged_into: Option<Uuid>,
 }
 
 /// Another agent that may be the same one.
 #[derive(Debug, Clone, QueryableByName)]
 pub struct Alike {
-    #[diesel(sql_type = sql_types::BigInt)]
-    id: i64,
     #[diesel(sql_type = sql_types::Uuid)]
-    pub uuid: Uuid,
+    pub id: Uuid,
     #[diesel(sql_type = sql_types::Text)]
     pub name: String,
     #[diesel(sql_type = sql_types::BigInt)]
@@ -56,9 +53,9 @@ pub fn with_dates(name: &str, dates: &str) -> String {
 }
 
 /// Finds an agent, or the one that it was merged into.
-pub async fn find(conn: &mut AsyncPgConnection, uuid: Uuid) -> Result<Agent, AppError> {
+pub async fn find(conn: &mut AsyncPgConnection, id: Uuid) -> Result<Agent, AppError> {
     let agent: Agent = agents::table
-        .filter(agents::uuid.eq(uuid))
+        .find(id)
         .select(Agent::as_select())
         .first(conn)
         .await
@@ -76,13 +73,13 @@ pub async fn find(conn: &mut AsyncPgConnection, uuid: Uuid) -> Result<Agent, App
 
 /// Lists agents with the same authority record, or with the same name and nothing that tells them
 /// apart.
-pub async fn alike(conn: &mut AsyncPgConnection, id: i64) -> Result<Vec<Alike>, AppError> {
+pub async fn alike(conn: &mut AsyncPgConnection, id: Uuid) -> Result<Vec<Alike>, AppError> {
     Ok(sql_query(
         "WITH known AS (
             SELECT *, lower(unaccent(display_name)) AS plain,
                 split_part(uri, '/', 3) AS host, regexp_replace(uri, '^https?://', '') AS record
             FROM agents WHERE merged_into IS NULL)
-        SELECT other.id, other.uuid, other.name, (
+        SELECT other.id, other.name, (
             SELECT count(DISTINCT work_id) FROM contributions WHERE agent_id = other.id) AS works
         FROM known AS this JOIN known AS other ON other.id <> this.id AND other.kind = this.kind
         WHERE this.id = $1
@@ -94,7 +91,7 @@ pub async fn alike(conn: &mut AsyncPgConnection, id: i64) -> Result<Vec<Alike>, 
                     AND (this.uri = '' OR other.uri = '' OR this.host <> other.host)))
         ORDER BY other.name, other.id",
     )
-    .bind::<sql_types::BigInt, _>(id)
+    .bind::<sql_types::Uuid, _>(id)
     .load(conn)
     .await?)
 }
@@ -102,18 +99,18 @@ pub async fn alike(conn: &mut AsyncPgConnection, id: i64) -> Result<Vec<Alike>, 
 /// Lists the agents that were merged into this one.
 pub async fn merged(
     conn: &mut AsyncPgConnection,
-    id: i64,
+    id: Uuid,
 ) -> Result<Vec<(Uuid, String)>, AppError> {
     Ok(agents::table
         .filter(agents::merged_into.eq(id))
         .order((agents::name, agents::id))
-        .select((agents::uuid, agents::name))
+        .select((agents::id, agents::name))
         .load(conn)
         .await?)
 }
 
 /// Chooses the name to show, or none to make it from the heading.
-pub async fn rename(conn: &mut AsyncPgConnection, id: i64, name: &str) -> Result<(), AppError> {
+pub async fn rename(conn: &mut AsyncPgConnection, id: Uuid, name: &str) -> Result<(), AppError> {
     diesel::update(agents::table.find(id))
         .set(agents::preferred_name.eq(name))
         .execute(conn)
@@ -122,33 +119,27 @@ pub async fn rename(conn: &mut AsyncPgConnection, id: i64, name: &str) -> Result
 }
 
 /// Moves everything from another agent to this one. The other must be [`alike`].
-pub async fn merge(conn: &mut AsyncPgConnection, id: i64, other: Uuid) -> Result<(), AppError> {
+pub async fn merge(conn: &mut AsyncPgConnection, id: Uuid, other: Uuid) -> Result<(), AppError> {
     // Saving a work also locks its agents, so none is added to the other one meanwhile.
     agents::table
-        .filter(agents::id.eq(id).or(agents::uuid.eq(other)))
+        .filter(agents::id.eq_any([id, other]))
         .order(agents::id)
         .select(agents::id)
         .for_update()
-        .load::<i64>(conn)
+        .load::<Uuid>(conn)
         .await?;
-    let other = alike(conn, id)
-        .await?
-        .into_iter()
-        .find(|alike| alike.uuid == other)
-        .ok_or_else(|| {
-            AppError::Conflict(
-                "These no longer look like the same person. Go back and reload the page."
-                    .to_owned(),
-            )
-        })?
-        .id;
+    if !alike(conn, id).await?.iter().any(|alike| alike.id == other) {
+        return Err(AppError::Conflict(
+            "These no longer look like the same person. Go back and reload the page.".to_owned(),
+        ));
+    }
     sql_query(
         "DELETE FROM contributions AS extra USING contributions AS kept
         WHERE extra.agent_id = $2 AND kept.agent_id = $1
             AND extra.work_id = kept.work_id AND extra.role = kept.role",
     )
-    .bind::<sql_types::BigInt, _>(id)
-    .bind::<sql_types::BigInt, _>(other)
+    .bind::<sql_types::Uuid, _>(id)
+    .bind::<sql_types::Uuid, _>(other)
     .execute(conn)
     .await?;
     diesel::update(contributions::table.filter(contributions::agent_id.eq(other)))
@@ -159,8 +150,8 @@ pub async fn merge(conn: &mut AsyncPgConnection, id: i64, other: Uuid) -> Result
         "UPDATE agents SET uri = other.uri FROM agents AS other
         WHERE agents.id = $1 AND other.id = $2 AND agents.uri = ''",
     )
-    .bind::<sql_types::BigInt, _>(id)
-    .bind::<sql_types::BigInt, _>(other)
+    .bind::<sql_types::Uuid, _>(id)
+    .bind::<sql_types::Uuid, _>(other)
     .execute(conn)
     .await?;
     diesel::update(agents::table.filter(agents::id.eq(other).or(agents::merged_into.eq(other))))
@@ -171,13 +162,13 @@ pub async fn merge(conn: &mut AsyncPgConnection, id: i64, other: Uuid) -> Result
 }
 
 /// Lets later imports use a merged agent again. Works that were already moved stay.
-pub async fn separate(conn: &mut AsyncPgConnection, id: i64, other: Uuid) -> Result<(), AppError> {
+pub async fn separate(conn: &mut AsyncPgConnection, id: Uuid, other: Uuid) -> Result<(), AppError> {
     let changed = diesel::update(
         agents::table
-            .filter(agents::uuid.eq(other))
+            .filter(agents::id.eq(other))
             .filter(agents::merged_into.eq(id)),
     )
-    .set(agents::merged_into.eq(None::<i64>))
+    .set(agents::merged_into.eq(None::<Uuid>))
     .execute(conn)
     .await?;
     if changed == 0 {
@@ -187,8 +178,8 @@ pub async fn separate(conn: &mut AsyncPgConnection, id: i64, other: Uuid) -> Res
 }
 
 /// Updates searches for all of the agent's works.
-async fn index(conn: &mut AsyncPgConnection, id: i64) -> Result<(), AppError> {
-    let works: Vec<i64> = contributions::table
+async fn index(conn: &mut AsyncPgConnection, id: Uuid) -> Result<(), AppError> {
+    let works: Vec<Uuid> = contributions::table
         .filter(contributions::agent_id.eq(id))
         .select(contributions::work_id)
         .distinct()

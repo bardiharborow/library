@@ -7,7 +7,7 @@ use app::{
     catalogue::{Contributor, Identifier, Record, Subject, store},
     circulation::{self, ItemDetails},
     router,
-    schema::{digital_files, instances, works},
+    schema::{digital_files, instances},
 };
 use axum::{
     body::Body,
@@ -57,7 +57,7 @@ async fn call(state: &AppState, password: &str, tool: &str, arguments: Value) ->
 }
 
 /// Adds a work, and returns the IDs of its instance and itself.
-async fn add(state: &AppState, title: &str) -> (i64, Uuid) {
+async fn add(state: &AppState, title: &str) -> (Uuid, Uuid) {
     let record = Record {
         title: title.to_owned(),
         contributors: vec![Contributor {
@@ -86,16 +86,15 @@ async fn add(state: &AppState, title: &str) -> (i64, Uuid) {
         .await
         .unwrap();
     let work = instances::table
-        .inner_join(works::table)
-        .filter(instances::id.eq(id))
-        .select(works::uuid)
+        .find(id)
+        .select(instances::work_id)
         .first(conn)
         .await
         .unwrap();
     (id, work)
 }
 
-async fn add_copy(state: &AppState, instance: i64, barcode: &str, status: &str) {
+async fn add_copy(state: &AppState, instance: Uuid, barcode: &str, status: &str) {
     let details = ItemDetails {
         barcode: barcode.to_owned(),
         call_number: "PR4034".to_owned(),
@@ -243,7 +242,7 @@ async fn assistants_see_what_their_user_can() {
                 digital_files::size.eq(1_250_000),
                 digital_files::media_type.eq("application/epub+zip"),
             ))
-            .returning(digital_files::uuid)
+            .returning(digital_files::id)
             .get_result(conn)
             .await
             .unwrap()

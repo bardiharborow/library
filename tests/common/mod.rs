@@ -135,7 +135,7 @@ pub async fn sign_in(state: &AppState, name: &str, librarian: bool) -> Client {
 pub struct Client {
     pub app: Router,
     pub cookie: String,
-    pub id: i64,
+    pub id: Uuid,
 }
 
 impl Client {

@@ -13,6 +13,7 @@ use diesel::{dsl::now, prelude::*};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
 
 use crate::{
     AppError, AppState, Config,
@@ -28,7 +29,7 @@ const SESSION_COOKIE: &str = "session";
 #[derive(Debug, Clone, Queryable, Selectable)]
 #[diesel(table_name = users, check_for_backend(diesel::pg::Pg))]
 pub struct User {
-    pub id: i64,
+    pub id: Uuid,
     pub name: String,
     pub email: String,
     pub librarian: bool,
@@ -201,7 +202,7 @@ pub async fn sign_in(
         users::email.eq(&identity.email),
         users::librarian.eq(identity.librarian),
     );
-    let user_id: i64 = diesel::insert_into(users::table)
+    let user_id: Uuid = diesel::insert_into(users::table)
         .values((
             users::issuer.eq(&identity.issuer),
             users::subject.eq(&identity.subject),

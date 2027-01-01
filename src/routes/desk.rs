@@ -37,8 +37,8 @@ struct DeskPage {
     notice: String,
     error: String,
     /// Who the last copy was lent to, so that they can borrow several
-    member: i64,
-    members: Vec<(i64, String, String)>,
+    member: Option<Uuid>,
+    members: Vec<(Uuid, String, String)>,
     pickups: Vec<Row>,
     loans: Vec<Row>,
 }
@@ -55,7 +55,7 @@ struct Row {
 async fn page(
     conn: &mut AsyncPgConnection,
     user: User,
-    member: i64,
+    member: Option<Uuid>,
     outcome: Result<String, AppError>,
 ) -> Result<Response, AppError> {
     let (notice, error) = match outcome {
@@ -77,9 +77,9 @@ async fn page(
         .inner_join(items::table)
         .inner_join(users::table)
         .inner_join(instances::table.inner_join(works::table))
-        .order((holds::pickup_by, holds::id))
+        .order((holds::pickup_by, holds::created_at, holds::id))
         .select((
-            works::uuid,
+            works::id,
             works::title,
             items::barcode,
             users::name,
@@ -91,9 +91,9 @@ async fn page(
         .inner_join(items::table.inner_join(instances::table.inner_join(works::table)))
         .inner_join(users::table)
         .filter(loans::returned_on.is_null())
-        .order((loans::due_on, loans::id))
+        .order((loans::due_on, loans::lent_on, loans::id))
         .select((
-            works::uuid,
+            works::id,
             works::title,
             items::barcode,
             users::name,
@@ -123,13 +123,13 @@ async fn desk(
     user: User,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    page(&mut conn, user, 0, Ok(String::new())).await
+    page(&mut conn, user, None, Ok(String::new())).await
 }
 
 #[derive(Deserialize)]
 struct Lend {
     barcode: String,
-    member: i64,
+    member: Uuid,
 }
 
 async fn lend(
@@ -147,7 +147,7 @@ async fn lend(
         })
         .await;
     let outcome = due.map(|due| format!("Lent {barcode}. It is due on {due}."));
-    page(&mut conn, user, form.member, outcome).await
+    page(&mut conn, user, Some(form.member), outcome).await
 }
 
 #[derive(Deserialize)]
@@ -172,5 +172,5 @@ async fn give_back(
         Some(name) => format!("Returned “{}”. Set it aside for {name}.", returned.title),
         None => format!("Returned “{}”.", returned.title),
     });
-    page(&mut conn, user, 0, outcome).await
+    page(&mut conn, user, None, outcome).await
 }

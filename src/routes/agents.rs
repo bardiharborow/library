@@ -43,10 +43,10 @@ async fn edit(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let agent = agents::find(&mut conn, uuid).await?;
+    let agent = agents::find(&mut conn, id).await?;
     pages::render(&AgentPage {
         user: Some(user),
         alike: agents::alike(&mut conn, agent.id).await?,
@@ -64,15 +64,15 @@ async fn rename(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Form(form): Form<NameForm>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let agent = agents::find(&mut conn, uuid).await?;
+    let agent = agents::find(&mut conn, id).await?;
     let name = clean(&form.name, false);
     conn.transaction(async |conn| agents::rename(conn, agent.id, &name).await)
         .await?;
-    Ok(Redirect::to(&format!("/agents/{}", agent.uuid)).into_response())
+    Ok(Redirect::to(&format!("/agents/{}", agent.id)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -84,26 +84,26 @@ async fn merge(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Form(form): Form<OtherForm>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let agent = agents::find(&mut conn, uuid).await?;
+    let agent = agents::find(&mut conn, id).await?;
     conn.transaction(async |conn| agents::merge(conn, agent.id, form.other).await)
         .await?;
-    Ok(Redirect::to(&format!("/agents/{}/edit", agent.uuid)).into_response())
+    Ok(Redirect::to(&format!("/agents/{}/edit", agent.id)).into_response())
 }
 
 async fn separate(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Form(form): Form<OtherForm>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let agent = agents::find(&mut conn, uuid).await?;
+    let agent = agents::find(&mut conn, id).await?;
     conn.transaction(async |conn| agents::separate(conn, agent.id, form.other).await)
         .await?;
-    Ok(Redirect::to(&format!("/agents/{}/edit", agent.uuid)).into_response())
+    Ok(Redirect::to(&format!("/agents/{}/edit", agent.id)).into_response())
 }

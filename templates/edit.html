@@ -34,11 +34,11 @@
   {% endfor %}
   <button>Save</button>
 </form>
-{% if let Some(uuid) = instance %}
+{% if let Some(id) = instance %}
 <details>
   <summary>Delete this edition</summary>
   <p>This can’t be undone. If it is the work’s only edition, the work is deleted too. Copies must be deleted first. Holds are canceled. Digital files stay in the bucket, and wait for review under “Files”.</p>
-  <form method="post" action="/instances/{{ uuid }}/delete"><button class="danger">Delete</button></form>
+  <form method="post" action="/instances/{{ id }}/delete"><button class="danger">Delete</button></form>
 </details>
 {% endif %}
 {% endblock %}

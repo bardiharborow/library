@@ -129,7 +129,7 @@ each time, so they never replace a file. If the bucket refuses one, the browser 
 error.
 
 A file can also be uploaded for one edition, from its work's page. It is then added to that edition
-whatever its type or ISBN. The folder has the edition's UUID, `uploads/edition-<uuid>/`, so a scan
+whatever its type or ISBN. The folder has the edition's ID, `uploads/edition-<id>/`, so a scan
 adds the file too if the browser never came back.
 
 Files are also found when a librarian starts a scan. EPUB, PDF and other e-book and audiobook formats are
@@ -183,8 +183,8 @@ Use a dedicated test database. Tests apply pending migrations and normally roll 
 changes. The test of concurrent loans commits its data and deletes it afterward. No test needs the
 network: they use saved responses and stand-ins for the other services.
 
-URLs use the tables' `uuid` columns, never `id`, which would tell how many records there are.
-`src/routes/ids.rs` translates them.
+Every record's `id` is a random UUID, which URLs use too. It says nothing about the order, so sort by
+`created_at` or `position`.
 
 The first migration creates the `unaccent` extension, which comes with Postgres. The user needs the
 `CREATE` privilege on the database.

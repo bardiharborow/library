@@ -120,8 +120,8 @@ async fn publications(
 ) -> Result<Response, AppError> {
     #[derive(QueryableByName)]
     struct Row {
-        #[diesel(sql_type = sql_types::BigInt)]
-        id: i64,
+        #[diesel(sql_type = sql_types::Uuid)]
+        id: Uuid,
         #[diesel(sql_type = sql_types::BigInt)]
         total: i64,
     }
@@ -130,11 +130,11 @@ async fn publications(
     let query = record::clean(&search.query, false);
     let mut conn = deadline.connection(&state).await?;
     let order = if query.is_empty() {
-        "id DESC"
+        "created_at DESC, id DESC"
     } else {
         // As on the website.
         "(SELECT ts_rank(document, websearch_to_tsquery('simple', unaccent($1)))
-            FROM work_search WHERE work_search.work_id = instances.work_id) DESC, id DESC"
+            FROM work_search WHERE work_search.work_id = instances.work_id) DESC, created_at DESC, id DESC"
     };
     let rows: Vec<Row> = sql_query(format!(
         "SELECT id, count(*) OVER () AS total FROM instances
@@ -147,16 +147,16 @@ async fn publications(
     .bind::<sql_types::BigInt, _>((page - 1).saturating_mul(PAGE_SIZE))
     .load(&mut conn)
     .await?;
-    let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
     let total = rows.first().map_or(0, |row| row.total);
     let stored = store::load_many(&mut conn, &ids).await?;
-    let files: Vec<(Option<i64>, Uuid, String)> = digital_files::table
+    let files: Vec<(Option<Uuid>, Uuid, String)> = digital_files::table
         .filter(digital_files::instance_id.eq_any(&ids))
         .filter(digital_files::present)
-        .order(digital_files::id)
+        .order((digital_files::created_at, digital_files::id))
         .select((
             digital_files::instance_id,
-            digital_files::uuid,
+            digital_files::id,
             digital_files::media_type,
         ))
         .load(&mut conn)
@@ -215,24 +215,24 @@ async fn publications(
 fn publication(
     state: &AppState,
     stored: &store::Stored,
-    files: &[(Option<i64>, Uuid, String)],
+    files: &[(Option<Uuid>, Uuid, String)],
 ) -> Value {
     let downloads: Vec<Value> = files
         .iter()
         .filter(|(instance_id, ..)| *instance_id == Some(stored.instance_id))
-        .map(|(_, uuid, media_type)| {
+        .map(|(_, id, media_type)| {
             json!({
                 "rel": "http://opds-spec.org/acquisition",
-                "href": link(state, &format!("/opds/files/{uuid}")),
+                "href": link(state, &format!("/opds/files/{id}")),
                 "type": media_type,
             })
         })
         .collect();
     let metadata = metadata(stored);
     match stored.cover {
-        Some(uuid) => {
+        Some(id) => {
             let image = json!({
-                "href": link(state, &format!("/opds/covers/{uuid}")),
+                "href": link(state, &format!("/opds/covers/{id}")),
                 "type": "image/jpeg",
             });
             json!({"metadata": metadata, "links": downloads, "images": [image]})
@@ -259,7 +259,7 @@ fn metadata(stored: &store::Stored) -> Value {
     add("title", json!(record.title));
     add("subtitle", json!(record.subtitle));
     let identifier = record.identifier("isbn").map_or_else(
-        || format!("urn:uuid:{}", stored.instance_uuid),
+        || format!("urn:uuid:{}", stored.instance_id),
         |isbn| format!("urn:isbn:{isbn}"),
     );
     add("identifier", json!(identifier));

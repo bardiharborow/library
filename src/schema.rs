@@ -2,43 +2,41 @@
 
 diesel::table! {
     agents (id) {
-        id -> Int8,
         kind -> Text,
         name -> Text,
         uri -> Text,
-        uuid -> Uuid,
+        id -> Uuid,
         dates -> Text,
         short_name -> Text,
         preferred_name -> Text,
-        merged_into -> Nullable<Int8>,
         display_name -> Text,
+        merged_into -> Nullable<Uuid>,
     }
 }
 
 diesel::table! {
     app_passwords (id) {
-        id -> Int8,
         token_hash -> Bytea,
-        user_id -> Int8,
         label -> Text,
         created_at -> Timestamptz,
-        uuid -> Uuid,
+        id -> Uuid,
+        user_id -> Uuid,
     }
 }
 
 diesel::table! {
     contributions (id) {
-        id -> Int8,
-        work_id -> Int8,
-        agent_id -> Int8,
         role -> Text,
+        position -> Int4,
+        id -> Uuid,
+        work_id -> Uuid,
+        agent_id -> Uuid,
     }
 }
 
 diesel::table! {
     covers (id) {
-        id -> Int8,
-        uuid -> Uuid,
+        id -> Uuid,
         jpeg -> Bytea,
         created_at -> Timestamptz,
     }
@@ -46,8 +44,6 @@ diesel::table! {
 
 diesel::table! {
     digital_files (id) {
-        id -> Int8,
-        instance_id -> Nullable<Int8>,
         object_key -> Text,
         version -> Text,
         size -> Int8,
@@ -56,36 +52,35 @@ diesel::table! {
         ignored -> Bool,
         present -> Bool,
         created_at -> Timestamptz,
-        uuid -> Uuid,
-        cover_id -> Nullable<Int8>,
+        id -> Uuid,
+        instance_id -> Nullable<Uuid>,
+        cover_id -> Nullable<Uuid>,
     }
 }
 
 diesel::table! {
     holds (id) {
-        id -> Int8,
-        instance_id -> Int8,
-        user_id -> Int8,
-        item_id -> Nullable<Int8>,
         pickup_by -> Nullable<Date>,
         created_at -> Timestamptz,
-        uuid -> Uuid,
+        id -> Uuid,
+        instance_id -> Uuid,
+        user_id -> Uuid,
+        item_id -> Nullable<Uuid>,
     }
 }
 
 diesel::table! {
     identifiers (id) {
-        id -> Int8,
-        instance_id -> Int8,
         scheme -> Text,
         value -> Text,
+        position -> Int4,
+        id -> Uuid,
+        instance_id -> Uuid,
     }
 }
 
 diesel::table! {
     instances (id) {
-        id -> Int8,
-        work_id -> Int8,
         responsibility -> Text,
         edition -> Text,
         publisher -> Text,
@@ -97,27 +92,26 @@ diesel::table! {
         sources -> Jsonb,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
-        uuid -> Uuid,
-        cover_id -> Nullable<Int8>,
+        id -> Uuid,
+        work_id -> Uuid,
+        cover_id -> Nullable<Uuid>,
     }
 }
 
 diesel::table! {
     items (id) {
-        id -> Int8,
-        instance_id -> Int8,
         barcode -> Text,
         call_number -> Text,
         location -> Text,
         status -> Text,
         created_at -> Timestamptz,
-        uuid -> Uuid,
+        id -> Uuid,
+        instance_id -> Uuid,
     }
 }
 
 diesel::table! {
     jobs (id) {
-        id -> Int8,
         payload -> Jsonb,
         state -> Text,
         result -> Nullable<Jsonb>,
@@ -125,20 +119,19 @@ diesel::table! {
         attempts -> Int4,
         run_at -> Timestamptz,
         created_at -> Timestamptz,
-        uuid -> Uuid,
+        id -> Uuid,
     }
 }
 
 diesel::table! {
     loans (id) {
-        id -> Int8,
-        item_id -> Int8,
-        user_id -> Int8,
         lent_on -> Date,
         due_on -> Date,
         renewals -> Int4,
         returned_on -> Nullable<Date>,
-        uuid -> Uuid,
+        id -> Uuid,
+        item_id -> Uuid,
+        user_id -> Uuid,
     }
 }
 
@@ -154,8 +147,8 @@ diesel::table! {
 diesel::table! {
     sessions (token_hash) {
         token_hash -> Bytea,
-        user_id -> Int8,
         expires_at -> Timestamptz,
+        user_id -> Uuid,
     }
 }
 
@@ -168,49 +161,48 @@ diesel::table! {
 
 diesel::table! {
     source_records (id) {
-        id -> Int8,
-        instance_id -> Int8,
         source -> Text,
         source_key -> Text,
         format -> Text,
         body -> Text,
         fetched_at -> Timestamptz,
+        id -> Uuid,
+        instance_id -> Uuid,
     }
 }
 
 diesel::table! {
     subjects (id) {
-        id -> Int8,
         scheme -> Text,
         term -> Text,
         uri -> Text,
-        uuid -> Uuid,
+        id -> Uuid,
     }
 }
 
 diesel::table! {
     users (id) {
-        id -> Int8,
         issuer -> Text,
         subject -> Text,
         name -> Text,
         email -> Text,
         librarian -> Bool,
         created_at -> Timestamptz,
+        id -> Uuid,
     }
 }
 
 diesel::table! {
     work_subjects (id) {
-        id -> Int8,
-        work_id -> Int8,
-        subject_id -> Int8,
+        position -> Int4,
+        id -> Uuid,
+        work_id -> Uuid,
+        subject_id -> Uuid,
     }
 }
 
 diesel::table! {
     works (id) {
-        id -> Int8,
         title -> Text,
         subtitle -> Text,
         language -> Text,
@@ -220,7 +212,7 @@ diesel::table! {
         sources -> Jsonb,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
-        uuid -> Uuid,
+        id -> Uuid,
     }
 }
 

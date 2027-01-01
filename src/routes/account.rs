@@ -13,7 +13,7 @@ use serde::Deserialize;
 use time::Date;
 use uuid::Uuid;
 
-use super::{ids::Table, pages};
+use super::pages;
 use crate::{
     AppError, AppState, Config,
     auth::{self, User},
@@ -21,7 +21,7 @@ use crate::{
     circulation,
     db::Deadline,
     extract::{Form, Path},
-    schema::{app_passwords, covers, holds, instances, items, loans, works},
+    schema::{app_passwords, holds, instances, items, loans, works},
 };
 
 pub fn router() -> Router<AppState> {
@@ -48,7 +48,7 @@ struct AccountPage {
 }
 
 pub struct Loan {
-    uuid: Uuid,
+    id: Uuid,
     pub work: Uuid,
     cover: Option<Uuid>,
     pub title: String,
@@ -58,7 +58,7 @@ pub struct Loan {
 }
 
 pub struct Hold {
-    uuid: Uuid,
+    id: Uuid,
     pub work: Uuid,
     cover: Option<Uuid>,
     pub title: String,
@@ -76,19 +76,13 @@ pub async fn loans(
 ) -> Result<Vec<Loan>, AppError> {
     let today = circulation::today();
     let on_loan: Vec<(Uuid, Book, Date, i32)> = loans::table
-        .inner_join(
-            items::table.inner_join(
-                instances::table
-                    .inner_join(works::table)
-                    .left_join(covers::table),
-            ),
-        )
+        .inner_join(items::table.inner_join(instances::table.inner_join(works::table)))
         .filter(loans::user_id.eq(user.id))
         .filter(loans::returned_on.is_null())
-        .order((loans::due_on, loans::id))
+        .order((loans::due_on, loans::lent_on, loans::id))
         .select((
-            loans::uuid,
-            (works::uuid, covers::uuid.nullable(), works::title),
+            loans::id,
+            (works::id, instances::cover_id, works::title),
             loans::due_on,
             loans::renewals,
         ))
@@ -96,8 +90,8 @@ pub async fn loans(
         .await?;
     Ok(on_loan
         .into_iter()
-        .map(|(uuid, (work, cover, title), due, renewals)| Loan {
-            uuid,
+        .map(|(id, (work, cover, title), due, renewals)| Loan {
+            id,
             work,
             cover,
             title,
@@ -111,24 +105,20 @@ pub async fn loans(
 /// What the user is waiting for or can pick up, oldest first.
 pub async fn holds(conn: &mut AsyncPgConnection, user: &User) -> Result<Vec<Hold>, AppError> {
     let waiting: Vec<(Uuid, Book, Option<Date>)> = holds::table
-        .inner_join(
-            instances::table
-                .inner_join(works::table)
-                .left_join(covers::table),
-        )
+        .inner_join(instances::table.inner_join(works::table))
         .filter(holds::user_id.eq(user.id))
-        .order(holds::id)
+        .order((holds::created_at, holds::id))
         .select((
-            holds::uuid,
-            (works::uuid, covers::uuid.nullable(), works::title),
+            holds::id,
+            (works::id, instances::cover_id, works::title),
             holds::pickup_by,
         ))
         .load(conn)
         .await?;
     Ok(waiting
         .into_iter()
-        .map(|(uuid, (work, cover, title), pickup_by)| Hold {
-            uuid,
+        .map(|(id, (work, cover, title), pickup_by)| Hold {
+            id,
             work,
             cover,
             title,
@@ -145,8 +135,8 @@ async fn page(
 ) -> Result<Response, AppError> {
     let passwords = app_passwords::table
         .filter(app_passwords::user_id.eq(user.id))
-        .order(app_passwords::id)
-        .select((app_passwords::uuid, app_passwords::label))
+        .order((app_passwords::created_at, app_passwords::id))
+        .select((app_passwords::id, app_passwords::label))
         .load(conn)
         .await?;
     pages::render(&AccountPage {
@@ -203,11 +193,11 @@ async fn delete_password(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
     let own = app_passwords::table
-        .filter(app_passwords::uuid.eq(uuid))
+        .filter(app_passwords::id.eq(id))
         .filter(app_passwords::user_id.eq(user.id));
     if diesel::delete(own).execute(&mut conn).await? == 0 {
         return Err(AppError::NotFound);
@@ -219,10 +209,9 @@ async fn renew(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Loans.id(&mut conn, uuid).await?;
     conn.transaction(async |conn| {
         circulation::renew(conn, &state.config, id, user.id, circulation::today()).await
     })
@@ -234,10 +223,9 @@ async fn place_hold(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Instances.id(&mut conn, uuid).await?;
     conn.transaction(async |conn| {
         circulation::place_hold(conn, &state.config, id, user.id, circulation::today()).await
     })
@@ -249,10 +237,9 @@ async fn cancel_hold(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Holds.id(&mut conn, uuid).await?;
     conn.transaction(async |conn| {
         circulation::cancel_hold(conn, &state.config, id, user.id, circulation::today()).await
     })

@@ -3,7 +3,7 @@
 {% block main %}
 <h1>Edit {{ agent.title() }}</h1>
 <p>In the catalogue as: {{ agent.name }}</p>
-<form method="post" action="/agents/{{ agent.uuid }}/edit">
+<form method="post" action="/agents/{{ agent.id }}/edit">
   <div class="field">
     <label for="name">Name to show</label>
     <p class="hint" id="name-hint">Leave it empty to make it from the name in the catalogue.</p>
@@ -16,8 +16,8 @@
 <p>Merging moves all works to {{ agent.title() }}. Later imports with the other name go there too. Works can’t be moved back together, only by editing each one.</p>
 <ul>
   {% for other in alike %}
-  <li><a href="/agents/{{ other.uuid }}">{{ other.name }}</a>, {{ other.works }} {% if other.works == 1 %}work{% else %}works{% endif %}
-    <form method="post" action="/agents/{{ agent.uuid }}/merge"><input type="hidden" name="other" value="{{ other.uuid }}"><button class="quiet" aria-label="Merge {{ other.name }}">Merge</button></form></li>
+  <li><a href="/agents/{{ other.id }}">{{ other.name }}</a>, {{ other.works }} {% if other.works == 1 %}work{% else %}works{% endif %}
+    <form method="post" action="/agents/{{ agent.id }}/merge"><input type="hidden" name="other" value="{{ other.id }}"><button class="quiet" aria-label="Merge {{ other.name }}">Merge</button></form></li>
   {% endfor %}
 </ul>
 {% endif %}
@@ -25,11 +25,11 @@
 <h2>Merged names</h2>
 <p>Separating a name only affects later imports and edits. The works stay here.</p>
 <ul>
-  {% for (uuid, name) in merged %}
+  {% for (id, name) in merged %}
   <li>{{ name }}
-    <form method="post" action="/agents/{{ agent.uuid }}/separate"><input type="hidden" name="other" value="{{ uuid }}"><button class="quiet" aria-label="Separate {{ name }}">Separate</button></form></li>
+    <form method="post" action="/agents/{{ agent.id }}/separate"><input type="hidden" name="other" value="{{ id }}"><button class="quiet" aria-label="Separate {{ name }}">Separate</button></form></li>
   {% endfor %}
 </ul>
 {% endif %}
-<p><a href="/agents/{{ agent.uuid }}">Back to the works</a></p>
+<p><a href="/agents/{{ agent.id }}">Back to the works</a></p>
 {% endblock %}

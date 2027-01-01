@@ -9,14 +9,14 @@
 <ul class="shelf">{% for l in loans %}
 <li>{% call a::art(l.cover, l.work, l.title, "", false, false) %}{% endcall %}
 <a href="/works/{{ l.work }}">{{ l.title }}</a> <p>Due {{ l.due }}{% if l.late %} <strong class="late">late</strong>{% endif %}</p>
-{% if l.renewable %}<form method="post" action="/loans/{{ l.uuid }}/renew"><button class="quiet" aria-label="Renew {{ l.title }}">Renew</button></form>{% endif %}</li>
+{% if l.renewable %}<form method="post" action="/loans/{{ l.id }}/renew"><button class="quiet" aria-label="Renew {{ l.title }}">Renew</button></form>{% endif %}</li>
 {% endfor %}</ul>{% endif %}
 <h2>Holds</h2>
 {% if holds.is_empty() %}<p>You have no holds.</p>{% else %}
 <ul class="shelf">{% for h in holds %}
 <li>{% call a::art(h.cover, h.work, h.title, "", false, false) %}{% endcall %}
 <a href="/works/{{ h.work }}">{{ h.title }}</a> <p>{% if let Some(date) = h.pickup_by %}Ready. Pick it up by {{ date }}.{% else %}Waiting for a copy.{% endif %}</p>
-<form method="post" action="/holds/{{ h.uuid }}/cancel"><button class="quiet" aria-label="Cancel the hold on {{ h.title }}">Cancel</button></form></li>
+<form method="post" action="/holds/{{ h.id }}/cancel"><button class="quiet" aria-label="Cancel the hold on {{ h.title }}">Cancel</button></form></li>
 {% endfor %}</ul>{% endif %}
 <h2>Apps</h2>
 <p>Add <code>{{ opds_url }}</code> as an OPDS catalogue in your e-reader app. Sign in there with any username and an app password.</p>
@@ -24,8 +24,8 @@
 {% if !new_password.is_empty() %}
 <div class="notice" role="status"><p>Your new app password is below. It won’t be shown again.</p><p><code>{{ new_password }}</code></p></div>
 {% endif %}
-{% if !passwords.is_empty() %}<ul class="works">{% for (uuid, label) in passwords %}
-<li>{{ label }} <form method="post" action="/account/app-passwords/{{ uuid }}/delete"><button class="quiet" aria-label="Delete the password for {{ label }}">Delete</button></form></li>
+{% if !passwords.is_empty() %}<ul class="works">{% for (id, label) in passwords %}
+<li>{{ label }} <form method="post" action="/account/app-passwords/{{ id }}/delete"><button class="quiet" aria-label="Delete the password for {{ label }}">Delete</button></form></li>
 {% endfor %}</ul>{% endif %}
 <form method="post" action="/account/app-passwords" class="inline">
   <label for="label">App name</label><input id="label" name="label" required autocomplete="off">

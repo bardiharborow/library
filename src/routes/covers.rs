@@ -12,7 +12,7 @@ use diesel::prelude::*;
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use uuid::Uuid;
 
-use super::{ids::Table, pages};
+use super::pages;
 use crate::{
     AppError, AppState,
     auth::User,
@@ -43,13 +43,13 @@ pub async fn show(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
     // Those of files that nobody has reviewed yet may not be meant for members.
     let jpeg: Vec<u8> = covers_table::table
         .inner_join(instances::table)
-        .filter(covers_table::uuid.eq(uuid))
+        .filter(covers_table::id.eq(id))
         .select(covers_table::jpeg)
         .first(&mut conn)
         .await
@@ -57,7 +57,7 @@ pub async fn show(
         .ok_or(AppError::NotFound)?;
     let headers = [
         (header::CONTENT_TYPE, "image/jpeg"),
-        // A new picture gets a new UUID.
+        // A new picture gets a new ID.
         (
             header::CACHE_CONTROL,
             "private, max-age=31536000, immutable",
@@ -72,7 +72,6 @@ struct CoverPage {
     user: Option<User>,
     instance: Uuid,
     title: String,
-    number: i64,
     cover: Option<Uuid>,
 }
 
@@ -80,16 +79,14 @@ async fn form(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     user: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let id = Table::Instances.id(&mut conn, uuid).await?;
     let stored = store::load(&mut conn, id, false).await?;
     pages::render(&CoverPage {
         user: Some(user),
-        instance: uuid,
+        instance: id,
         title: stored.record.title,
-        number: id,
         cover: stored.cover,
     })
 }
@@ -98,7 +95,7 @@ async fn upload(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
     Upload(file): Upload,
 ) -> Result<Response, AppError> {
     let jpeg = covers::convert(file.into()).await.map_err(|error| {
@@ -108,26 +105,25 @@ async fn upload(
                 .to_owned(),
         )
     })?;
-    change(&state, deadline, uuid, Some(jpeg)).await
+    change(&state, deadline, id, Some(jpeg)).await
 }
 
 async fn delete(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Path(uuid): Path<Uuid>,
+    Path(id): Path<Uuid>,
 ) -> Result<Response, AppError> {
-    change(&state, deadline, uuid, None).await
+    change(&state, deadline, id, None).await
 }
 
 async fn change(
     state: &AppState,
     deadline: Deadline,
-    uuid: Uuid,
+    id: Uuid,
     jpeg: Option<Vec<u8>>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(state).await?;
-    let id = Table::Instances.id(&mut conn, uuid).await?;
     let work = conn
         .transaction(async |conn| {
             let cover = match jpeg {
@@ -135,7 +131,7 @@ async fn change(
                 None => None,
             };
             covers::set(conn, id, cover).await?;
-            Ok::<_, AppError>(store::load(conn, id, false).await?.work_uuid)
+            Ok::<_, AppError>(store::load(conn, id, false).await?.work_id)
         })
         .await?;
     Ok(Redirect::to(&format!("/works/{work}")).into_response())

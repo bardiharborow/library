@@ -1,5 +1,7 @@
 //! A catalogue for e-reader apps, <https://specs.opds.io/opds-2.0>.
 
+use std::collections::BTreeMap;
+
 use axum::{
     Extension, Json, Router,
     extract::{Request, State},
@@ -12,6 +14,7 @@ use diesel::{prelude::*, sql_query, sql_types};
 use diesel_async::RunQueryDsl;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use time::{Date, macros::format_description};
 use url::Url;
 use uuid::Uuid;
 
@@ -126,12 +129,19 @@ async fn publications(
     let page = search.page.unwrap_or(1).max(1);
     let query = record::clean(&search.query, false);
     let mut conn = deadline.connection(&state).await?;
+    let order = if query.is_empty() {
+        "id DESC"
+    } else {
+        // As on the website.
+        "(SELECT ts_rank(document, websearch_to_tsquery('simple', unaccent($1)))
+            FROM work_search WHERE work_search.work_id = instances.work_id) DESC, id DESC"
+    };
     let rows: Vec<Row> = sql_query(format!(
         "SELECT id, count(*) OVER () AS total FROM instances
         WHERE EXISTS (SELECT FROM digital_files WHERE instance_id = instances.id AND present)
             AND ($1 = '' OR work_id IN (SELECT work_id FROM work_search
                 WHERE document @@ websearch_to_tsquery('simple', unaccent($1))))
-        ORDER BY id DESC LIMIT {PAGE_SIZE} OFFSET $2"
+        ORDER BY {order} LIMIT {PAGE_SIZE} OFFSET $2"
     ))
     .bind::<sql_types::Text, _>(record::normalize_isbn(&query).unwrap_or_else(|| query.clone()))
     .bind::<sql_types::BigInt, _>((page - 1).saturating_mul(PAGE_SIZE))
@@ -154,31 +164,7 @@ async fn publications(
 
     let publications: Vec<Value> = stored
         .iter()
-        .map(|stored| {
-            let downloads: Vec<Value> = files
-                .iter()
-                .filter(|(instance_id, ..)| *instance_id == Some(stored.instance_id))
-                .map(|(_, uuid, media_type)| {
-                    json!({
-                        "rel": "http://opds-spec.org/acquisition",
-                        "href": link(&state, &format!("/opds/files/{uuid}")),
-                        "type": media_type,
-                    })
-                })
-                .collect();
-            let image = stored.cover.map(|uuid| {
-                json!({
-                    "href": link(&state, &format!("/opds/covers/{uuid}")),
-                    "type": "image/jpeg",
-                })
-            });
-            match image {
-                Some(image) => json!({
-                    "metadata": metadata(stored), "links": downloads, "images": [image],
-                }),
-                None => json!({"metadata": metadata(stored), "links": downloads}),
-            }
-        })
+        .map(|stored| publication(&state, stored, &files))
         .collect();
 
     let address = |page: i64| {
@@ -198,7 +184,7 @@ async fn publications(
     if page.saturating_mul(PAGE_SIZE) < total {
         links.push(json!({"rel": "next", "href": address(page + 1), "type": FEED}));
     }
-    Ok(feed(&json!({
+    let mut document = json!({
         "metadata": {
             "title": if query.is_empty() { "Newest additions" } else { "Search results" },
             "numberOfItems": total,
@@ -206,8 +192,53 @@ async fn publications(
             "currentPage": page,
         },
         "links": links,
-        "publications": publications,
-    })))
+    });
+    // Feeds can't have an empty list, but they need to have something.
+    let (key, content) = if publications.is_empty() {
+        let start = json!({
+            "title": "Back to the start",
+            "href": link(&state, "/opds"),
+            "type": FEED,
+            "rel": "start",
+        });
+        ("navigation", vec![start])
+    } else {
+        ("publications", publications)
+    };
+    if let Some(document) = document.as_object_mut() {
+        document.insert(key.to_owned(), content.into());
+    }
+    Ok(feed(&document))
+}
+
+/// Describes an instance, with links to those of the `files` that belong to it.
+fn publication(
+    state: &AppState,
+    stored: &store::Stored,
+    files: &[(Option<i64>, Uuid, String)],
+) -> Value {
+    let downloads: Vec<Value> = files
+        .iter()
+        .filter(|(instance_id, ..)| *instance_id == Some(stored.instance_id))
+        .map(|(_, uuid, media_type)| {
+            json!({
+                "rel": "http://opds-spec.org/acquisition",
+                "href": link(state, &format!("/opds/files/{uuid}")),
+                "type": media_type,
+            })
+        })
+        .collect();
+    let metadata = metadata(stored);
+    match stored.cover {
+        Some(uuid) => {
+            let image = json!({
+                "href": link(state, &format!("/opds/covers/{uuid}")),
+                "type": "image/jpeg",
+            });
+            json!({"metadata": metadata, "links": downloads, "images": [image]})
+        }
+        None => json!({"metadata": metadata, "links": downloads}),
+    }
 }
 
 /// Leaves out what isn't known.
@@ -227,32 +258,44 @@ fn metadata(stored: &store::Stored) -> Value {
     add("@type", json!("http://schema.org/Book"));
     add("title", json!(record.title));
     add("subtitle", json!(record.subtitle));
-    let isbn = record.identifier("isbn");
-    add(
-        "identifier",
-        json!(isbn.map_or_default(|isbn| format!("urn:isbn:{isbn}"))),
+    let identifier = record.identifier("isbn").map_or_else(
+        || format!("urn:uuid:{}", stored.instance_uuid),
+        |isbn| format!("urn:isbn:{isbn}"),
     );
+    add("identifier", json!(identifier));
     add("language", json!(language::to_tag(&record.language)));
     add("description", json!(record.summary));
     add("publisher", json!(record.publisher));
-    // Has to be a date, unlike in our records.
-    let year = record.published.get(..4).unwrap_or_default();
-    if year.bytes().all(|b| b.is_ascii_digit()) {
-        add("published", json!(year));
+    // Has to be a full date, unlike in our records. Most only have a year.
+    let date = format_description!("[year]-[month]-[day]");
+    if Date::parse(&record.published, date).is_ok() {
+        add("published", json!(record.published));
     }
     let subjects: Vec<_> = record.subjects.iter().map(|s| s.term.as_str()).collect();
     add("subject", json!(subjects));
-    for (key, role) in [
-        ("author", "aut"),
-        ("translator", "trl"),
-        ("editor", "edt"),
-        ("illustrator", "ill"),
-        ("narrator", "nrt"),
-        ("contributor", "ctb"),
-    ] {
-        let people = record.contributors.iter().filter(|c| c.role == role);
-        let names: Vec<_> = people.map(|c| c.name.as_str()).collect();
-        add(key, json!(names));
+    let mut people: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    for contributor in &record.contributors {
+        let name = json!(contributor.name);
+        let (key, person) = match contributor.role.as_str() {
+            "aut" | "cre" => ("author", name),
+            "trl" => ("translator", name),
+            "edt" => ("editor", name),
+            "ill" => ("illustrator", name),
+            "nrt" => ("narrator", name),
+            "ctb" => ("contributor", name),
+            // The rest have no key of their own.
+            _ => (
+                "contributor",
+                json!({"name": name, "role": contributor.role_label()}),
+            ),
+        };
+        let others = people.entry(key).or_default();
+        if !others.contains(&person) {
+            others.push(person);
+        }
+    }
+    for (key, names) in people {
+        add(key, names.into());
     }
     Value::Object(metadata)
 }

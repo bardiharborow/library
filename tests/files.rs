@@ -425,7 +425,6 @@ async fn apps_can_browse_and_download() {
             "author": ["Austen, Jane"],
             "identifier": "urn:isbn:9780141439518",
             "language": "en",
-            "published": "2003",
         })
     );
     let link = &publication["links"][0];
@@ -444,7 +443,10 @@ async fn apps_can_browse_and_download() {
 
     let page = opds(&state, "/opds/publications?query=nothing", &password).await;
     let feed: Value = serde_json::from_str(&page.body).unwrap();
-    assert_eq!(feed["publications"], serde_json::json!([]));
+    assert_eq!(feed["metadata"]["numberOfItems"], 0);
+    // An empty list isn't allowed.
+    assert_eq!(feed.get("publications"), None);
+    assert_eq!(feed["navigation"][0]["href"], "http://library.test/opds");
 
     // Nobody else can delete it. Its owner can, and then it stops working.
     let page = client.get("/account").await;
@@ -517,4 +519,83 @@ async fn covers_are_read_from_files() {
     put(&store, key, with_cover("Emma", "9780141439518", 6)).await;
     scan(&client, &state).await;
     assert_eq!(covers(&client.get(&emma).await), others);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn feeds_describe_books_and_put_the_best_match_first() {
+    let (state, store) = with_bucket().await;
+    let client = sign_in(&state, "ada", true).await;
+    let people = "Pen, Pat | aut\nPen, Pat | cre\nMaker, Mo | cre\nWord, Wil | trl\nRed, Ed | edt\n\
+                  Ink, Ian | ill\nVoice, Vi | nrt\nHelp, Hal | ctb\nTune, Tom | cmp";
+    let books = [
+        // Added first, so only its rank puts it first.
+        [
+            ("title", "Emma emma"),
+            ("contributors", people),
+            ("published", "2003-05-06"),
+        ],
+        [
+            ("title", "Other"),
+            ("subjects", "Emma | local"),
+            ("published", "2003"),
+        ],
+        [
+            ("title", "Another"),
+            ("subjects", "Emma | local"),
+            ("published", "c1967"),
+        ],
+    ];
+    for (i, form) in books.iter().enumerate() {
+        let page = client.post("/instances/new", form).await;
+        let page = client.get(page.location()).await;
+        let (_, rest) = page.body.split_once("/files/upload?instance=").unwrap();
+        let instance = rest.split('"').next().unwrap();
+        let key = format!("library/uploads/edition-{instance}/{i}/a.pdf");
+        put(&store, &key, b"%PDF".to_vec()).await;
+    }
+    scan(&client, &state).await;
+    let page = client
+        .post("/account/app-passwords", &[("label", "Phone")])
+        .await;
+    let (_, rest) = page.body.split_once("shown again.</p><p><code>").unwrap();
+    let password = rest.split('<').next().unwrap();
+
+    let feed = async |path: &str| -> Value {
+        let page = opds(&state, path, password).await;
+        serde_json::from_str(&page.body).unwrap()
+    };
+    let titles = |feed: &Value| -> Vec<String> {
+        let books = feed["publications"].as_array().unwrap().iter();
+        books
+            .map(|book| book["metadata"]["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let newest = feed("/opds/publications").await;
+    assert_eq!(titles(&newest), ["Another", "Other", "Emma emma"]);
+    let found = feed("/opds/publications?query=emma").await;
+    assert_eq!(titles(&found), ["Emma emma", "Another", "Other"]);
+
+    let mut emma = found["publications"][0]["metadata"].clone();
+    let identifier = emma.as_object_mut().unwrap().remove("identifier").unwrap();
+    let uuid = identifier.as_str().unwrap().strip_prefix("urn:uuid:");
+    assert!(uuid.unwrap().parse::<Uuid>().is_ok());
+    assert_eq!(
+        emma,
+        serde_json::json!({
+            "@type": "http://schema.org/Book",
+            "title": "Emma emma",
+            "published": "2003-05-06",
+            "author": ["Pen, Pat", "Maker, Mo"],
+            "translator": ["Word, Wil"],
+            "editor": ["Red, Ed"],
+            "illustrator": ["Ink, Ian"],
+            "narrator": ["Voice, Vi"],
+            "contributor": ["Help, Hal", {"name": "Tune, Tom", "role": "composer"}],
+        })
+    );
+    // Only full dates are allowed.
+    for i in [1, 2] {
+        let metadata = &found["publications"][i]["metadata"];
+        assert_eq!(metadata.get("published"), None);
+    }
 }

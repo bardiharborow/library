@@ -85,6 +85,7 @@ async fn records_are_added_found_edited_and_deleted() {
 
     // People and subjects link to their other works.
     let page = client.get(&format!("/works/{work}")).await;
+    page.assert_contains(">Spanish</a>");
     for kind in ["agents", "subjects"] {
         let (_, rest) = page.body.split_once(&format!("href=\"/{kind}/")).unwrap();
         let id = rest.split('"').next().unwrap();
@@ -405,7 +406,8 @@ async fn values_are_picked_from_several_sources() {
     let work = page.location().to_owned();
     let page = client.get(&work).await;
     page.assert_contains("Pride and Prejudice</h1>");
-    page.assert_contains("Jones, Vivien, 1952-");
+    page.assert_contains(">Jones, Vivien</a> (contributor)");
+    assert!(!page.body.contains("1952-"));
     assert!(!page.body.contains("PR4034"));
     let instance = last_instance(&page);
     let page = client.get(&format!("/instances/{instance}/edit")).await;
@@ -568,6 +570,39 @@ async fn pages_run_no_scripts() {
         assert_eq!(font.headers[header::CONTENT_TYPE], "font/woff2");
         assert!(font.body.starts_with("wOF2"));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dates_tell_people_with_the_same_name_apart() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let agent = |page: &str| {
+        let (_, rest) = page.split_once("href=\"/agents/").unwrap();
+        rest.split('"').next().unwrap().to_owned()
+    };
+    let older = [("contributors", "Smith, John | aut |  |  | 1900-1980")];
+    let (first, instance) = add(&client, &book("First", &older)).await;
+    let page = client.get(&format!("/works/{first}")).await;
+    page.assert_contains(">Smith, John</a>");
+    let older = agent(&page.body);
+    let page = client.get(&format!("/agents/{older}")).await;
+    page.assert_contains("Smith, John, 1900-1980</h1>");
+    let page = client.get(&format!("/instances/{instance}/edit")).await;
+    page.assert_contains("Smith, John | aut |  |  | 1900-1980");
+
+    let younger = [("contributors", "Smith, John | aut |  |  | 1971-")];
+    let (second, _) = add(&client, &book("Second", &younger)).await;
+    let page = client.get(&format!("/works/{second}")).await;
+    page.assert_contains(">Smith, John, 1971-</a>");
+    assert_ne!(agent(&page.body), older);
+    let page = client.get(&format!("/works/{first}")).await;
+    page.assert_contains(">Smith, John, 1900-1980</a>");
+
+    // Dates in the name are the same person.
+    let typed = [("contributors", "Smith, John, 1900-1980")];
+    let (third, _) = add(&client, &book("Third", &typed)).await;
+    let page = client.get(&format!("/works/{third}")).await;
+    assert_eq!(agent(&page.body), older);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -63,6 +63,7 @@ async fn add(state: &AppState, title: &str) -> (i64, Uuid) {
         contributors: vec![Contributor {
             kind: "person".to_owned(),
             name: "Austen, Jane".to_owned(),
+            dates: "1775-1817".to_owned(),
             role: "aut".to_owned(),
             uri: String::new(),
         }],

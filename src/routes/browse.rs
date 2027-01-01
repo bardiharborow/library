@@ -168,6 +168,7 @@ struct WorkPage {
     contributors: Vec<Link>,
     subjects: Vec<Link>,
     language_tag: String,
+    language: &'static str,
     /// From the first edition that has one, as in lists
     cover: Option<Uuid>,
     editions: Vec<Edition>,
@@ -268,6 +269,7 @@ async fn work(
         contributors: contributor_links(conn, id).await?,
         subjects: subject_links(conn, id).await?,
         language_tag: language::to_tag(&record.language).to_owned(),
+        language: language::name(&record.language),
         record,
         cover,
         editions,
@@ -291,18 +293,36 @@ async fn contributor_links(
     work_id: i64,
 ) -> Result<Vec<Link>, AppError> {
     use crate::{catalogue::record::ROLES, schema::contributions};
-    let rows: Vec<(Uuid, String, String)> = contributions::table
+    let rows: Vec<(Uuid, String, String, String)> = contributions::table
         .inner_join(agents::table)
         .filter(contributions::work_id.eq(work_id))
         .order(contributions::id)
-        .select((agents::uuid, agents::name, contributions::role))
+        .select((
+            agents::uuid,
+            agents::name,
+            agents::short_name,
+            contributions::role,
+        ))
+        .load(conn)
+        .await?;
+    // Only people who share a name need their dates.
+    let names: Vec<&String> = rows.iter().map(|(_, _, short, _)| short).collect();
+    let shared: Vec<String> = agents::table
+        .filter(agents::short_name.eq_any(names))
+        .group_by(agents::short_name)
+        .having(diesel::dsl::count_star().gt(1))
+        .select(agents::short_name)
         .load(conn)
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(uuid, name, role)| Link {
+        .map(|(uuid, heading, short, role)| Link {
             uuid,
-            name,
+            name: if shared.contains(&short) {
+                heading
+            } else {
+                short
+            },
             note: label(ROLES, &role).to_owned(),
         })
         .collect())

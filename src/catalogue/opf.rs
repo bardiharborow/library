@@ -95,6 +95,7 @@ pub fn read(package: &str) -> anyhow::Result<Record> {
             Contributor {
                 kind: "person".to_owned(),
                 name: sorted.unwrap_or_else(|| element.text.clone()),
+                dates: String::new(),
                 role: role.unwrap_or_else(|| default.to_owned()),
                 uri: String::new(),
             }

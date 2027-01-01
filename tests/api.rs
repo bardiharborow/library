@@ -168,7 +168,8 @@ async fn statement_budget_shrinks_after_waiting_and_resets_on_checkout() {
         "CREATE TEMP VIEW agents AS
              SELECT 1::bigint AS id, 'person' AS kind,
                  'budget ' || setting AS name, ''::text AS uri,
-                 '00000000-0000-0000-0000-000000000000'::uuid AS uuid
+                 '00000000-0000-0000-0000-000000000000'::uuid AS uuid,
+                 ''::text AS dates, ''::text AS short_name
              FROM pg_settings WHERE name = 'statement_timeout';
          CREATE TEMP VIEW users AS SELECT 1::bigint AS id, ''::text AS name, ''::text AS email,
              false AS librarian;

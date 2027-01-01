@@ -7,11 +7,17 @@ use quick_xml::escape::escape;
 
 use super::{
     Contributor, Identifier, Record, Subject,
-    record::{CARRIERS, ROLES, label},
+    record::{CARRIERS, ROLES, label, tidy_date},
     xml::Element,
 };
 
 const NAMESPACE: &str = "http://www.loc.gov/MARC21/slim";
+
+/// These keep their full stop at the end of a description.
+const ABBREVIATIONS: [&str; 15] = [
+    "al", "aufl", "co", "corp", "dept", "ed", "eds", "etc", "inc", "jr", "ltd", "print", "rev",
+    "sr", "vol",
+];
 
 /// Finds all `<record>` elements in a document, each with its original XML.
 pub fn read(xml: &str) -> anyhow::Result<Vec<(Record, String)>> {
@@ -59,11 +65,12 @@ fn from_element(element: &Element) -> Record {
         subjects: marc.subjects(),
         lcc: marc.joined("050", &["a", "b"]),
         ddc: marc.joined("082", &["a"]).replace('/', ""),
-        responsibility: marc.joined("245", &["c"]),
-        edition: marc.joined("250", &["a", "b"]),
+        // Brackets mark what isn't printed in the book itself.
+        responsibility: marc.without_stop(marc.joined("245", &["c"]).replace(['[', ']'], "")),
+        edition: marc.without_stop(marc.joined("250", &["a", "b"])),
         publisher: publication("b"),
         place: publication("a"),
-        published: publication("c").trim_end_matches('.').to_owned(),
+        published: tidy_date(&publication("c")),
         extent: marc.joined("300", &["a"]),
         carrier: marc.carrier(),
         series: marc
@@ -112,13 +119,18 @@ impl<'a> Marc<'a> {
             .unwrap_or_default()
     }
 
-    /// Removes the full stop that ends a description, but not one that belongs to initials or an
-    /// ellipsis.
+    /// Removes the full stop that ends a description, but not one that belongs to initials, an
+    /// abbreviation or an ellipsis.
     fn without_stop(&self, mut text: String) -> String {
         let before = text.chars().rev().nth(1);
         if self.punctuated
             && text.ends_with('.')
             && !before.is_some_and(|c| c.is_uppercase() || c == '.')
+            && !text
+                .trim_end_matches('.')
+                .rsplit(|c: char| !c.is_alphanumeric())
+                .next()
+                .is_some_and(|word| ABBREVIATIONS.contains(&word.to_lowercase().as_str()))
         {
             text.pop();
         }
@@ -167,8 +179,23 @@ impl<'a> Marc<'a> {
             .filter(|field| self.first(field, "t").is_empty())
             .map(|field| {
                 let tag = field.attribute("tag");
-                let name = self.all(field, &["a", "b", "c", "q", "d"]).join(", ");
-                let name = self.without_stop(name);
+                // For others, the date is when a meeting was, which is part of its name.
+                let person = tag.ends_with("00");
+                let dates = if person {
+                    self.without_stop(self.first(field, "d"))
+                } else {
+                    String::new()
+                };
+                let codes: &[_] = if person {
+                    &["a", "b", "c", "q"]
+                } else {
+                    &["a", "b", "c", "q", "d"]
+                };
+                let mut name = self.all(field, codes).join(", ");
+                // Otherwise, the full stop that ends the field is after the dates.
+                if dates.is_empty() {
+                    name = self.without_stop(name);
+                }
                 let named = self.first(field, "e").trim_end_matches('.').to_lowercase();
                 let role = [self.first(field, "4")]
                     .into_iter()
@@ -190,6 +217,7 @@ impl<'a> Marc<'a> {
                     }
                     .to_owned(),
                     name,
+                    dates,
                     role: role.unwrap_or_else(|| default.to_owned()),
                     uri: self.uri(field),
                 }
@@ -330,6 +358,7 @@ fn write_record(xml: &mut String, number: i64, record: &Record) {
             indicators,
             &[
                 ("a", &contributor.name),
+                ("d", &contributor.dates),
                 ("e", label(ROLES, &contributor.role)),
                 ("4", &contributor.role),
                 ("0", &contributor.uri),
@@ -451,7 +480,7 @@ mod tests {
         assert_eq!(record.series, "Penguin classics");
         assert_eq!(
             record.get(super::super::Field::Contributors),
-            "Austen, Jane, 1775-1817 | aut\nJones, Vivien, 1952- | ctb"
+            "Austen, Jane | aut |  |  | 1775-1817\nJones, Vivien | ctb |  |  | 1952-"
         );
         // The two forms of the ISBN are the same book.
         assert_eq!(
@@ -492,6 +521,31 @@ mod tests {
         }
         assert_eq!(control(&root.children[0], "008").get(6..11), Some("s2003"));
         assert_eq!(control(&root.children[2], "008").get(6..11), Some("nuuuu"));
+    }
+
+    #[test]
+    fn signs_of_cataloguers_are_removed() {
+        let xml = r#"<record><leader>01954cam a2200469 i 4500</leader>
+            <datafield tag="100"><subfield code="a">King, Martin Luther,</subfield><subfield code="c">Jr.,</subfield><subfield code="d">1929-1968,</subfield><subfield code="e">author.</subfield></datafield>
+            <datafield tag="711"><subfield code="a">Meeting</subfield><subfield code="d">(2018)</subfield></datafield>
+            <datafield tag="245"><subfield code="a">Title /</subfield><subfield code="c">Naty Hoffman [and three others].</subfield></datafield>
+            <datafield tag="250"><subfield code="a">Fourth edition.</subfield></datafield>
+            <datafield tag="264" ind2="1"><subfield code="c">[2018]</subfield></datafield></record>"#;
+        let (record, _) = read(xml).unwrap().remove(0);
+        assert_eq!(
+            record.get(super::super::Field::Contributors),
+            "King, Martin Luther, Jr. | aut |  |  | 1929-1968\nMeeting, (2018) | ctb |  | meeting"
+        );
+        assert_eq!(record.responsibility, "Naty Hoffman and three others");
+        assert_eq!(record.edition, "Fourth edition");
+        assert_eq!(record.published, "2018");
+
+        let xml = xml
+            .replace("Fourth edition.", "2nd ed.")
+            .replace("[and three others].", "[et al.]");
+        let (record, _) = read(&xml).unwrap().remove(0);
+        assert_eq!(record.edition, "2nd ed.");
+        assert_eq!(record.responsibility, "Naty Hoffman et al.");
     }
 
     #[test]

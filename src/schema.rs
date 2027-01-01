@@ -7,6 +7,8 @@ diesel::table! {
         name -> Text,
         uri -> Text,
         uuid -> Uuid,
+        dates -> Text,
+        short_name -> Text,
     }
 }
 

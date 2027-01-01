@@ -15,7 +15,7 @@ use crate::{
     AppState,
     catalogue::{
         Candidate, Contributor, Identifier, Record, Subject, marc,
-        record::{clean, normalize_isbn, normalize_lccn},
+        record::{clean, normalize_isbn, normalize_lccn, tidy_date},
     },
     covers,
     oidc::read_limited,
@@ -333,6 +333,7 @@ fn from_open_library(edition: &Value) -> Record {
             .map(|name| Contributor {
                 kind: "person".to_owned(),
                 name: name.to_owned(),
+                dates: String::new(),
                 role: "aut".to_owned(),
                 uri: String::new(),
             })
@@ -354,7 +355,7 @@ fn from_open_library(edition: &Value) -> Record {
             .next()
             .unwrap_or_default()
             .to_owned(),
-        published: text(edition, "publish_date").to_owned(),
+        published: tidy_date(text(edition, "publish_date")),
         extent: match pages {
             Some(pages) if extent.is_empty() => format!("{pages} pages"),
             _ => extent.to_owned(),

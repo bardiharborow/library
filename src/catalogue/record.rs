@@ -37,7 +37,12 @@ pub struct Record {
 pub struct Contributor {
     /// `person`, `organization` or `meeting`
     pub kind: String,
+    /// Without the dates
     pub name: String,
+    /// When a person lived, such as `1775-1817`. Libraries use it to tell apart people with the
+    /// same name.
+    #[serde(default)]
+    pub dates: String,
     /// A MARC relator code
     pub role: String,
     pub uri: String,
@@ -205,9 +210,9 @@ impl Field {
     pub fn hint(self) -> &'static str {
         match self {
             Self::Contributors => {
-                "One per line: name | role | URI | kind. Only the name is required. The role is a \
-                 MARC relator code, such as aut, edt, trl or ill. The kind is person, organization \
-                 or meeting."
+                "One per line: name | role | URI | kind | dates. Only the name is required. The \
+                 role is a MARC relator code, such as aut, edt, trl or ill. The kind is person, \
+                 organization or meeting. The dates are when a person lived, such as 1775-1817."
             }
             Self::Language => "A three-letter ISO 639-2 code, such as eng.",
             Self::Subjects => {
@@ -241,6 +246,7 @@ impl Record {
                     &c.role,
                     &c.uri,
                     if c.kind == "person" { "" } else { &c.kind },
+                    &c.dates,
                 ])
             }),
             Field::Subjects => lines(&self.subjects, |s| join(&[&s.term, &s.scheme, &s.uri])),
@@ -364,6 +370,15 @@ impl Contributor {
     pub fn role_label(&self) -> &str {
         label(ROLES, &self.role)
     }
+
+    /// The name with the dates, which identifies someone.
+    pub fn heading(&self) -> String {
+        if self.dates.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}, {}", self.name, self.dates)
+        }
+    }
 }
 
 /// The label for a code, or the code itself if it isn't in the list.
@@ -425,6 +440,17 @@ pub fn normalize_lccn(text: &str) -> Option<String> {
         .then_some(lccn)
 }
 
+/// Removes the signs that cataloguers add to a date, such as in `[2018]` and `c2003`.
+pub fn tidy_date(text: &str) -> String {
+    let text = text.replace(['[', ']'], "");
+    let text = text.trim().trim_end_matches('.');
+    text.strip_prefix(['c', 'p', '©', '℗'])
+        .map(str::trim_start)
+        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or(text)
+        .to_owned()
+}
+
 /// Removes characters that Postgres rejects or that would break lines, and extra white space.
 pub fn clean(text: &str, multiline: bool) -> String {
     let words = |line: &str| {
@@ -481,7 +507,7 @@ fn parse_lines<T: Clone + Eq + std::hash::Hash>(
 fn parse_contributor(line: &str) -> Result<Contributor, String> {
     let mut parts = line.split('|').map(str::trim);
     let mut next = || parts.next().unwrap_or_default().to_owned();
-    let (name, mut role, uri, mut kind) = (next(), next(), next(), next());
+    let (name, mut role, uri, mut kind, dates) = (next(), next(), next(), next(), next());
     if name.is_empty() {
         return Err(format!("“{line}” has no name."));
     }
@@ -499,10 +525,14 @@ fn parse_contributor(line: &str) -> Result<Contributor, String> {
     if !KINDS.contains(&kind.as_str()) {
         return Err(format!("“{kind}” is not person, organization or meeting."));
     }
+    if kind != "person" && !dates.is_empty() {
+        return Err(format!("“{line}” has dates, which are only for a person."));
+    }
     check_uri(&uri)?;
     Ok(Contributor {
         kind,
         name,
+        dates,
         role,
         uri,
     })
@@ -560,7 +590,7 @@ pub(crate) mod tests {
             (Field::Subtitle, "a novel"),
             (
                 Field::Contributors,
-                "Austen, Jane, 1775-1817 | aut | http://id.loc.gov/authorities/names/n79032879\n\
+                "Austen, Jane | aut | http://id.loc.gov/authorities/names/n79032879 | | 1775-1817\n\
                  Jones, Vivien | edt\nPenguin Books | pbl |  | organization\nA Meeting | ctb |  | meeting",
             ),
             (Field::Language, "eng"),
@@ -651,6 +681,11 @@ pub(crate) mod tests {
             (Field::Contributors, "A | aut |  | robot", "not person"),
             (
                 Field::Contributors,
+                "A | aut |  | meeting | 1900",
+                "only for a person",
+            ),
+            (
+                Field::Contributors,
                 "A | aut | javascript:x",
                 "must start with",
             ),
@@ -681,6 +716,29 @@ pub(crate) mod tests {
         assert_eq!(cleaned.identifiers.len(), record.identifiers.len() - 1);
         assert_eq!(cleaned.identifier("lccn"), Some("2003265779"));
         assert_eq!(cleaned.identifier("isbn"), None);
+    }
+
+    #[test]
+    fn dates_lose_the_signs_of_cataloguers() {
+        for (text, date) in [
+            ("[2018]", "2018"),
+            ("[2018?].", "2018?"),
+            ("c2003.", "2003"),
+            ("© 2003", "2003"),
+            ("ca. 1900", "ca. 1900"),
+            ("2003, c2002", "2003, c2002"),
+            ("circa", "circa"),
+            ("", ""),
+        ] {
+            assert_eq!(tidy_date(text), date, "{text}");
+        }
+    }
+
+    #[test]
+    fn headings_include_the_dates() {
+        let contributors = sample().contributors;
+        assert_eq!(contributors[0].heading(), "Austen, Jane, 1775-1817");
+        assert_eq!(contributors[1].heading(), "Jones, Vivien");
     }
 
     #[test]

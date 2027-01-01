@@ -11,7 +11,7 @@
 {% endif %}
 {% for line in record.summary.lines() %}<p>{{ line }}</p>{% endfor %}
 <dl>
-  {% if !record.language.is_empty() %}<dt>Language</dt><dd><a href="https://id.loc.gov/vocabulary/languages/{{ record.language }}" rel="noreferrer">{{ record.language }}</a></dd>{% endif %}
+  {% if !record.language.is_empty() %}<dt>Language</dt><dd><a href="https://id.loc.gov/vocabulary/languages/{{ record.language }}" rel="noreferrer">{% if language.is_empty() %}{{ record.language }}{% else %}{{ language }}{% endif %}</a></dd>{% endif %}
   {% if !record.lcc.is_empty() %}<dt>Library of Congress class</dt><dd>{{ record.lcc }}</dd>{% endif %}
   {% if !record.ddc.is_empty() %}<dt>Dewey class</dt><dd>{{ record.ddc }}</dd>{% endif %}
   {% if !subjects.is_empty() %}<dt>Subjects</dt><dd><ul class="tags">{% for s in subjects %}<li><a href="/subjects/{{ s.uuid }}">{{ s.name }}</a></li>{% endfor %}</ul></dd>{% endif %}

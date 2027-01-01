@@ -20,6 +20,87 @@ const CODES: &str = "aa aar ab abk af afr ak aka am amh ar ara an arg as asm av 
 const TERMINOLOGICAL: &str = "bod tib ces cze cym wel deu ger ell gre eus baq fas per fra fre hye \
     arm isl ice kat geo mkd mac mri mao msa may mya bur nld dut ron rum slk slo sqi alb zho chi";
 
+/// English names of common languages, by their ISO 639-2 code.
+const NAMES: &[(&str, &str)] = &[
+    ("ara", "Arabic"),
+    ("arm", "Armenian"),
+    ("baq", "Basque"),
+    ("bel", "Belarusian"),
+    ("ben", "Bengali"),
+    ("bos", "Bosnian"),
+    ("bul", "Bulgarian"),
+    ("cat", "Catalan"),
+    ("chi", "Chinese"),
+    ("cze", "Czech"),
+    ("dan", "Danish"),
+    ("dut", "Dutch"),
+    ("eng", "English"),
+    ("epo", "Esperanto"),
+    ("est", "Estonian"),
+    ("fin", "Finnish"),
+    ("fre", "French"),
+    ("geo", "Georgian"),
+    ("ger", "German"),
+    ("gla", "Scottish Gaelic"),
+    ("gle", "Irish"),
+    ("glg", "Galician"),
+    ("grc", "Ancient Greek"),
+    ("gre", "Greek"),
+    ("guj", "Gujarati"),
+    ("heb", "Hebrew"),
+    ("hin", "Hindi"),
+    ("hrv", "Croatian"),
+    ("hun", "Hungarian"),
+    ("ice", "Icelandic"),
+    ("ind", "Indonesian"),
+    ("ita", "Italian"),
+    ("jpn", "Japanese"),
+    ("kan", "Kannada"),
+    ("kor", "Korean"),
+    ("lat", "Latin"),
+    ("lav", "Latvian"),
+    ("lit", "Lithuanian"),
+    ("ltz", "Luxembourgish"),
+    ("mac", "Macedonian"),
+    ("mal", "Malayalam"),
+    ("mao", "Māori"),
+    ("mar", "Marathi"),
+    ("may", "Malay"),
+    ("mlt", "Maltese"),
+    ("mon", "Mongolian"),
+    ("mul", "Multiple languages"),
+    ("nep", "Nepali"),
+    ("nno", "Norwegian Nynorsk"),
+    ("nob", "Norwegian Bokmål"),
+    ("nor", "Norwegian"),
+    ("pan", "Punjabi"),
+    ("per", "Persian"),
+    ("pol", "Polish"),
+    ("por", "Portuguese"),
+    ("roh", "Romansh"),
+    ("rum", "Romanian"),
+    ("rus", "Russian"),
+    ("san", "Sanskrit"),
+    ("slo", "Slovak"),
+    ("slv", "Slovenian"),
+    ("spa", "Spanish"),
+    ("srp", "Serbian"),
+    ("swa", "Swahili"),
+    ("swe", "Swedish"),
+    ("tam", "Tamil"),
+    ("tel", "Telugu"),
+    ("tgl", "Tagalog"),
+    ("tha", "Thai"),
+    ("tib", "Tibetan"),
+    ("tur", "Turkish"),
+    ("ukr", "Ukrainian"),
+    ("urd", "Urdu"),
+    ("vie", "Vietnamese"),
+    ("wel", "Welsh"),
+    ("yid", "Yiddish"),
+    ("zxx", "No language"),
+];
+
 /// Converts a tag such as `en-GB` to an ISO 639-2 code. Empty if there isn't one.
 pub fn from_tag(tag: &str) -> String {
     let code = tag
@@ -46,6 +127,14 @@ pub fn to_tag(code: &str) -> &str {
         }
     }
     code
+}
+
+/// The English name for an ISO 639-2 code. Empty if it isn't a common language.
+pub fn name(code: &str) -> &'static str {
+    NAMES
+        .iter()
+        .find(|(known, _)| *known == code)
+        .map_or("", |(_, name)| name)
 }
 
 /// Whether this has the form of an ISO 639-2 code.
@@ -83,6 +172,8 @@ mod tests {
         }
         assert_eq!(to_tag("ger"), "de");
         assert_eq!(to_tag("grc"), "grc");
+        assert_eq!(name("ger"), "German");
+        assert_eq!(name("tlh"), "");
         assert!(is_code("eng"));
         assert!(!is_code("ENG"));
         assert!(!is_code("en"));

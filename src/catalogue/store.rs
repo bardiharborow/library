@@ -303,7 +303,7 @@ async fn contributors(
     work_ids: &[i64],
 ) -> Result<HashMap<i64, Vec<Contributor>>, AppError> {
     let mut found: HashMap<i64, Vec<Contributor>> = HashMap::new();
-    for (work_id, role, kind, name, uri) in contributions::table
+    for (work_id, role, kind, name, dates, uri) in contributions::table
         .inner_join(agents::table)
         .filter(contributions::work_id.eq_any(work_ids))
         .order(contributions::id)
@@ -311,15 +311,17 @@ async fn contributors(
             contributions::work_id,
             contributions::role,
             agents::kind,
-            agents::name,
+            agents::short_name,
+            agents::dates,
             agents::uri,
         ))
-        .load::<(i64, String, String, String, String)>(conn)
+        .load::<(i64, String, String, String, String, String)>(conn)
         .await?
     {
         found.entry(work_id).or_default().push(Contributor {
             kind,
             name,
+            dates,
             role,
             uri,
         });
@@ -474,13 +476,18 @@ async fn write_lists(
         let agent_id: i64 = diesel::insert_into(agents::table)
             .values((
                 agents::kind.eq(&contributor.kind),
-                agents::name.eq(&contributor.name),
+                agents::name.eq(contributor.heading()),
+                agents::dates.eq(&contributor.dates),
                 agents::uri.eq(&contributor.uri),
             ))
             .on_conflict((agents::kind, agents::name))
             .do_update()
-            // Several works share an agent, so one without a URI doesn't remove it.
-            .set(agents::uri.eq(sql("COALESCE(NULLIF(excluded.uri, ''), agents.uri)")))
+            // Several works share an agent, so one without a URI doesn't remove it. The dates are
+            // missing if someone typed them as part of the name.
+            .set((
+                agents::uri.eq(sql("COALESCE(NULLIF(excluded.uri, ''), agents.uri)")),
+                agents::dates.eq(sql("COALESCE(NULLIF(excluded.dates, ''), agents.dates)")),
+            ))
             .returning(agents::id)
             .get_result(conn)
             .await?;

@@ -120,7 +120,7 @@ async fn review(
                 key,
                 size: format_size(size),
                 contributors: names.join("; "),
-                title: record.title,
+                title: record.full_title(),
             }
         })
         .collect();
@@ -172,7 +172,7 @@ async fn upload_form(
         Some(id) => {
             let mut conn = deadline.connection(&state).await?;
             let stored = store::load(&mut conn, id, false).await?;
-            Some((stored.record.title, id))
+            Some((stored.record.full_title(), id))
         }
         None => None,
     };
@@ -392,7 +392,7 @@ async fn find(
         .select((
             digital_files::object_key,
             digital_files::size,
-            (works::id, works::title).nullable(),
+            (works::id, works::full_title).nullable(),
         ))
         .first(conn)
         .await

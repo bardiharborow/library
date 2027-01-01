@@ -65,19 +65,20 @@ async fn add(state: &AppState, title: &str) -> (Uuid, Uuid) {
             name: "Austen, Jane".to_owned(),
             dates: "1775-1817".to_owned(),
             role: "aut".to_owned(),
-            uri: String::new(),
-            display_name: String::new(),
+            ..Contributor::default()
         }],
         subjects: vec![Subject {
+            kind: "topic".to_owned(),
             scheme: "lcsh".to_owned(),
             term: "Matchmaking".to_owned(),
             uri: String::new(),
         }],
         publisher: "Penguin".to_owned(),
-        carrier: "nc".to_owned(),
+        carriers: vec!["nc".to_owned()],
         identifiers: vec![Identifier {
             scheme: "isbn".to_owned(),
             value: "9780141439518".to_owned(),
+            ..Identifier::default()
         }],
         ..Record::default()
     };
@@ -259,7 +260,7 @@ async fn assistants_see_what_their_user_can() {
             "url": format!("http://library.test/works/{work}"),
             "editions": [{
                 "publisher": "Penguin",
-                "carrier": "volume",
+                "carriers": ["volume"],
                 "identifiers": [{"scheme": "isbn", "value": "9780141439518"}],
                 "copies": [{"call_number": "PR4034", "availability": "available"}],
                 "files": [{

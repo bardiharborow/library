@@ -80,7 +80,7 @@ async fn page(
         .order((holds::pickup_by, holds::created_at, holds::id))
         .select((
             works::id,
-            works::title,
+            works::full_title,
             items::barcode,
             users::name,
             holds::pickup_by.assume_not_null(),
@@ -94,7 +94,7 @@ async fn page(
         .order((loans::due_on, loans::lent_on, loans::id))
         .select((
             works::id,
-            works::title,
+            works::full_title,
             items::barcode,
             users::name,
             loans::due_on,

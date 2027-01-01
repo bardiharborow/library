@@ -256,14 +256,28 @@ fn metadata(stored: &store::Stored) -> Value {
         }
     };
     add("@type", json!("http://schema.org/Book"));
-    add("title", json!(record.title));
-    add("subtitle", json!(record.subtitle));
+    let (title, subtitle) = if record.edition_title.is_empty() {
+        (record.full_title(), &record.subtitle)
+    } else {
+        (record.edition_title.clone(), &record.edition_subtitle)
+    };
+    add("title", json!(title));
+    add("subtitle", json!(subtitle));
     let identifier = record.identifier("isbn").map_or_else(
         || format!("urn:uuid:{}", stored.instance_id),
         |isbn| format!("urn:isbn:{isbn}"),
     );
     add("identifier", json!(identifier));
-    add("language", json!(language::to_tag(&record.language)));
+    let languages: Vec<_> = record
+        .languages
+        .iter()
+        .map(|code| language::to_tag(code))
+        .filter(|tag| !tag.is_empty())
+        .collect();
+    match languages.as_slice() {
+        [language] => add("language", json!(language)),
+        languages => add("language", json!(languages)),
+    }
     add("description", json!(record.summary));
     add("publisher", json!(record.publisher));
     // Has to be a full date, unlike in our records. Most only have a year.
@@ -274,7 +288,11 @@ fn metadata(stored: &store::Stored) -> Value {
     let subjects: Vec<_> = record.subjects.iter().map(|s| s.term.as_str()).collect();
     add("subject", json!(subjects));
     let mut people: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
-    for contributor in &record.contributors {
+    let contributors = record
+        .contributors
+        .iter()
+        .chain(&record.edition_contributors);
+    for contributor in contributors {
         let shown = contributor.display_name();
         let sorted = (shown != contributor.name).then_some(&contributor.name);
         let name = match sorted {

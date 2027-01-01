@@ -20,7 +20,7 @@ use crate::{
     auth::User,
     catalogue::{
         Field, Record,
-        record::{CARRIERS, clean},
+        record::clean,
         store::{self, MANUAL, Sources, Stored},
     },
     circulation::{self, Item, ItemDetails, STATUSES},
@@ -60,15 +60,31 @@ struct Input {
     value: String,
     error: String,
     source: String,
-    carriers: &'static [(&'static str, &'static str)],
+}
+
+impl Input {
+    /// Whether a code is one of the values, for fields with [`Field::options`].
+    fn has(&self, code: &str) -> bool {
+        self.value.split_whitespace().any(|value| value == code)
+    }
+}
+
+/// What was typed in a field, or the codes of the boxes that were checked.
+fn typed(field: Field, values: &Values) -> String {
+    let key = field.key();
+    if let Some(value) = values.get(key) {
+        return value.clone();
+    }
+    let codes = field.options().iter().map(|(code, _)| *code);
+    let checked = codes.filter(|code| values.contains_key(&format!("{key}.{code}")));
+    checked.collect::<Vec<_>>().join(" ")
 }
 
 /// Reads all the fields that were sent. Mistakes are listed with the text as it was typed.
 fn read(record: &mut Record, fields: &[Field], values: &Values) -> HashMap<Field, String> {
     let mut errors = HashMap::new();
     for field in fields {
-        let value = values.get(field.key()).map_or("", String::as_str);
-        if let Err(error) = record.set(*field, value) {
+        if let Err(error) = record.set(*field, &typed(*field, values)) {
             errors.insert(*field, error);
         }
     }
@@ -87,18 +103,13 @@ fn inputs(
         .map(|field| Input {
             field: *field,
             value: match values {
-                Some(values) => values.get(field.key()).cloned().unwrap_or_default(),
+                Some(values) => typed(*field, values),
                 None => record.get(*field),
             },
             error: errors.get(field).cloned().unwrap_or_default(),
             source: known
                 .get(field.key())
                 .map_or_default(|source| sources::label(source).to_owned()),
-            carriers: if *field == Field::Carrier {
-                CARRIERS
-            } else {
-                &[]
-            },
         })
         .collect()
 }
@@ -151,7 +162,10 @@ fn new_page(
 
 async fn new(user: User, Query(new): Query<New>) -> Result<Response, AppError> {
     let mut record = Record::default();
-    record.carrier.push_str("nc");
+    if new.work.is_none() {
+        record.contents.push("txt".to_owned());
+    }
+    record.carriers.push("nc".to_owned());
     let groups = groups(
         &record,
         &Sources::new(),
@@ -330,13 +344,9 @@ async fn new_item(
         heading: "Add a copy",
         action: format!("/instances/{id}/items"),
         item: None,
-        title: record.title,
+        title: record.full_title(),
         barcode: String::new(),
-        call_number: if record.lcc.is_empty() {
-            record.ddc
-        } else {
-            record.lcc
-        },
+        call_number: record.call_number(),
         location: String::new(),
         status: "available".to_owned(),
         statuses: STATUSES,
@@ -376,7 +386,7 @@ async fn edit_item(
     let title = store::load(&mut conn, item.instance_id, false)
         .await?
         .record
-        .title;
+        .full_title();
     pages::render(&ItemPage {
         user: Some(user),
         heading: "Edit a copy",

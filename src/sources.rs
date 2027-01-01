@@ -17,7 +17,8 @@ use url::Url;
 use crate::{
     AppState,
     catalogue::{
-        Candidate, Contributor, Identifier, Record, Subject, language, marc,
+        Candidate, Classification, Contributor, Identifier, Record, Series, Subject, language,
+        marc,
         record::{clean, isbn10_check, normalize_isbn, normalize_lccn, tidy_date},
     },
     covers,
@@ -343,19 +344,22 @@ fn from_open_library(edition: &Value) -> Record {
                 dates: String::new(),
                 role: "aut".to_owned(),
                 uri: String::new(),
-                display_name: String::new(),
+                ..Contributor::default()
             })
             .collect(),
         subjects: list(edition, "subjects")
             .take(MAX_SUBJECTS)
             .map(|subject| Subject {
+                kind: "topic".to_owned(),
                 scheme: "openlibrary".to_owned(),
                 term: text(subject, "name").to_owned(),
                 uri: text(subject, "url").to_owned(),
             })
             .collect(),
-        lcc: first("/classifications/lc_classifications/0"),
-        ddc: first("/classifications/dewey_decimal_class/0").replace('/', ""),
+        classifications: classes(
+            first("/classifications/lc_classifications/0"),
+            first("/classifications/dewey_decimal_class/0").replace('/', ""),
+        ),
         responsibility: text(edition, "by_statement").to_owned(),
         publisher: names("publishers").next().unwrap_or_default().to_owned(),
         place: names("publish_places")
@@ -377,12 +381,25 @@ fn from_open_library(edition: &Value) -> Record {
                     .map(move |value| Identifier {
                         scheme: scheme.to_owned(),
                         value: value.to_owned(),
+                        ..Identifier::default()
                     })
             })
             .collect(),
         ..Record::default()
     }
     .cleaned()
+}
+
+/// Classes of the Library of Congress and Dewey. Either can be empty.
+fn classes(lcc: String, ddc: String) -> Vec<Classification> {
+    [("lcc", lcc), ("ddc", ddc)]
+        .into_iter()
+        .map(|(scheme, class)| Classification {
+            scheme: scheme.to_owned(),
+            class,
+            item: String::new(),
+        })
+        .collect()
 }
 
 /// Wikidata, <https://www.wikidata.org/wiki/Wikidata:Data_access>. It describes works and their
@@ -689,11 +706,15 @@ fn from_wikidata(item: &Value, work: Option<&Value>, others: &Items) -> Record {
         let value = strings(item, property).next();
         value.unwrap_or_default().to_owned()
     };
-    let title = |property: &str| {
+    let title_of = |item, property| {
         values(item, property)
             .next()
             .map(|title| text(title, "text"))
     };
+    let title = title_of(item, "P1476").unwrap_or_else(|| name(item));
+    // A work's title is in its first language, so that of a translation is different.
+    let original = work.and_then(|work| title_of(work, "P1476"));
+    let original = original.filter(|original| original.to_lowercase() != title.to_lowercase());
 
     let mut contributors = wikidata_authors(item, others);
     if contributors.is_empty() {
@@ -704,10 +725,11 @@ fn from_wikidata(item: &Value, work: Option<&Value>, others: &Items) -> Record {
         contributors.extend(people.map(|id| wikidata_person(id, role, others)));
     }
 
-    let subjects = ["P921", "P136"]
+    let subjects = [("P921", "topic"), ("P136", "genre")]
         .into_iter()
-        .flat_map(|property| linked(best(property), property))
-        .map(|id| Subject {
+        .flat_map(|(property, kind)| linked(best(property), property).map(move |id| (id, kind)))
+        .map(|(id, kind)| Subject {
+            kind: kind.to_owned(),
             scheme: "wikidata".to_owned(),
             term: name_of(id).to_owned(),
             uri: wikidata_uri(id),
@@ -732,13 +754,13 @@ fn from_wikidata(item: &Value, work: Option<&Value>, others: &Items) -> Record {
     let pages = pages.map_or("", |pages| text(pages, "amount"));
 
     Record {
-        title: title("P1476").unwrap_or_else(|| name(item)).to_owned(),
-        subtitle: title("P1680").unwrap_or_default().to_owned(),
+        title: title.to_owned(),
+        subtitle: title_of(item, "P1680").unwrap_or_default().to_owned(),
+        hub: original.unwrap_or_default().to_owned(),
         contributors,
-        language: language.unwrap_or_default(),
+        languages: language.into_iter().collect(),
         subjects: subjects.take(MAX_SUBJECTS).collect(),
-        lcc: first(best("P8360"), "P8360"),
-        ddc: first(best("P8359"), "P8359"),
+        classifications: classes(first(best("P8360"), "P8360"), first(best("P8359"), "P8359")),
         edition: first(edition, "P393"),
         publisher: first_name(edition, "P123"),
         place: first_name(edition, "P291"),
@@ -746,13 +768,17 @@ fn from_wikidata(item: &Value, work: Option<&Value>, others: &Items) -> Record {
         extent: pages
             .strip_prefix('+')
             .map_or_default(|pages| format!("{pages} pages")),
-        series: first_name(best("P179"), "P179"),
+        series: vec![Series {
+            title: first_name(best("P179"), "P179"),
+            number: String::new(),
+        }],
         identifiers: identifiers
             .into_iter()
             .flat_map(|(scheme, property)| {
                 strings(edition, property).map(move |value| Identifier {
                     scheme: scheme.to_owned(),
                     value: value.to_owned(),
+                    ..Identifier::default()
                 })
             })
             // Open Library's numbers for works end in W.
@@ -779,7 +805,7 @@ fn wikidata_authors(item: &Value, others: &Items) -> Vec<Contributor> {
                     dates: String::new(),
                     role: "aut".to_owned(),
                     uri: String::new(),
-                    display_name: String::new(),
+                    ..Contributor::default()
                 },
                 None => wikidata_person(text(value, "id"), "aut", others),
             };
@@ -816,7 +842,7 @@ fn wikidata_person(id: &str, role: &str, others: &Items) -> Contributor {
             || wikidata_uri(id),
             |number| format!("http://id.loc.gov/authorities/names/{number}"),
         ),
-        display_name: String::new(),
+        ..Contributor::default()
     }
 }
 
@@ -877,8 +903,8 @@ mod tests {
             "Jane Austen | aut | http://id.loc.gov/authorities/names/n79032879 |  | 1775-1817\n\
              Vivien Jones | edt | http://id.loc.gov/authorities/names/n84030740 |  | 1952-"
         );
-        assert_eq!(record.language, "eng");
-        assert_eq!(record.ddc, "823.7");
+        assert_eq!(record.languages, ["eng"]);
+        assert_eq!(record.get(Field::Classifications), "ddc | 823.7");
         assert_eq!(record.publisher, "Penguin Classics");
         assert_eq!(record.published, "2014");
         assert_eq!(record.subjects.len(), 10);
@@ -900,7 +926,7 @@ mod tests {
         let record = from_wikidata(&items["Q170583"], None, &items);
         assert_eq!(record.title, "Pride and Prejudice");
         assert_eq!(record.contributors.len(), 1);
-        assert_eq!(record.language, "eng");
+        assert_eq!(record.languages, ["eng"]);
         // Of the first edition, in 1813.
         assert_eq!(record.published, "");
         assert_eq!(record.identifiers, []);
@@ -963,9 +989,9 @@ mod tests {
         assert_eq!(record.edition, "3");
         assert_eq!(record.extent, "512 pages");
         assert_eq!(record.place, "London");
-        assert_eq!(record.series, "Classics");
-        assert_eq!(record.language, "ger");
-        assert_eq!(record.lcc, "PR1");
+        assert_eq!(record.get(Field::Series), "Classics");
+        assert_eq!(record.languages, ["ger"]);
+        assert_eq!(record.get(Field::Classifications), "lcc | PR1");
         assert_eq!(
             record.get(Field::Identifiers),
             "lccn 2003265779\nopenlibrary OL1M"
@@ -974,6 +1000,27 @@ mod tests {
             from_wikidata(&Value::Null, None, &others),
             Record::default()
         );
+    }
+
+    #[test]
+    fn translations_have_the_title_of_their_work() {
+        let titled = |title: &str| {
+            let title = claim(serde_json::json!({ "text": title }), "normal");
+            serde_json::json!({"claims": {"P1476": [title], "P136": [link("Q1")]}})
+        };
+        let others: Items = serde_json::from_value(
+            serde_json::json!({"Q1": {"labels": {"en": {"value": "novel"}}}}),
+        )
+        .unwrap();
+        let work = titled("Cien años de soledad");
+        for (title, hub) in [
+            ("One Hundred Years of Solitude", "Cien años de soledad"),
+            ("Cien Años de Soledad", ""),
+        ] {
+            let record = from_wikidata(&titled(title), Some(&work), &others);
+            assert_eq!(record.hub, hub);
+            assert_eq!(record.subjects[0].kind, "genre");
+        }
     }
 
     #[test]
@@ -1066,8 +1113,7 @@ mod tests {
         assert_eq!(record.subtitle, "B");
         assert_eq!(record.responsibility, "C");
         assert_eq!(record.extent, "12 pages");
-        assert_eq!(record.lcc, "PR1");
-        assert_eq!(record.ddc, "823.7");
+        assert_eq!(record.get(Field::Classifications), "lcc | PR1\nddc | 823.7");
         assert_eq!(from_open_library(&Value::Null), Record::default());
     }
 

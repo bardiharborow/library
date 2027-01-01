@@ -8,4 +8,7 @@ pub mod record;
 pub mod store;
 pub mod xml;
 
-pub use record::{Candidate, Contributor, Field, Identifier, Record, Subject};
+pub use record::{
+    Candidate, Classification, Contributor, Field, Identifier, Provision, Record, Relation, Series,
+    Subject,
+};

@@ -28,8 +28,8 @@ use crate::{
     AppError, AppState,
     auth::User,
     catalogue::{
-        Contributor,
-        record::{CARRIERS, label},
+        Contributor, Series,
+        record::{CARRIERS, CONTENTS, label},
         store::{self, Filter, PAGE_SIZE},
     },
     db::{Connection, Deadline},
@@ -126,26 +126,61 @@ struct Work {
     #[serde(skip_serializing_if = "String::is_empty")]
     subtitle: String,
     contributors: Vec<Person>,
-    /// An ISO 639-2 code
+    /// The title that it shares with its translations and other versions
     #[serde(skip_serializing_if = "String::is_empty")]
-    language: String,
+    original_title: String,
+    /// Other names of the work
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    variant_titles: Vec<String>,
+    /// ISO 639-2 codes, the main one first
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    languages: Vec<String>,
+    /// Such as text or spoken word
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    content: Vec<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     summary: String,
     subjects: Vec<String>,
-    /// Library of Congress class
-    #[serde(skip_serializing_if = "String::is_empty")]
-    lcc: String,
-    /// Dewey class
-    #[serde(skip_serializing_if = "String::is_empty")]
-    ddc: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    genres: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    classifications: Vec<Classification>,
+    /// Translations, parts, sequels and other works that are linked to this one
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    related_works: Vec<Related>,
     /// The work's page on the library's website
     url: String,
     editions: Vec<Edition>,
 }
 
 #[derive(Serialize, JsonSchema)]
+struct Classification {
+    /// Such as lcc for the Library of Congress, or ddc for Dewey
+    scheme: String,
+    number: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Related {
+    /// What the other work is to this one, such as “Translation of” if this one is the translation
+    relationship: String,
+    title: String,
+    /// For `get_work`, if the library has it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work_id: Option<Uuid>,
+}
+
+#[derive(Serialize, JsonSchema)]
 #[expect(clippy::struct_field_names, reason = "named as in the catalogue")]
 struct Edition {
+    /// If it isn't the work's
+    #[serde(skip_serializing_if = "String::is_empty")]
+    title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    subtitle: String,
+    /// Those who only contributed to this edition
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    contributors: Vec<Person>,
     /// Such as 2nd ed.
     #[serde(skip_serializing_if = "String::is_empty")]
     edition: String,
@@ -157,14 +192,18 @@ struct Edition {
     place: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     published: String,
+    /// The copyright date
+    #[serde(skip_serializing_if = "String::is_empty")]
+    copyright: String,
     /// Such as 435 pages
     #[serde(skip_serializing_if = "String::is_empty")]
     extent: String,
     /// Such as volume or online resource
-    #[serde(skip_serializing_if = "String::is_empty")]
-    carrier: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    series: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    carriers: Vec<String>,
+    /// Each with its number in the series, if it has one
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    series: Vec<String>,
     identifiers: Vec<Identifier>,
     /// Physical copies
     copies: Vec<Copy>,
@@ -177,6 +216,9 @@ struct Identifier {
     /// Such as isbn or doi
     scheme: String,
     value: String,
+    /// Such as paperback
+    #[serde(skip_serializing_if = "String::is_empty")]
+    note: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -299,6 +341,21 @@ fn tell(error: AppError) -> String {
     }
 }
 
+fn labels(list: &[(&str, &'static str)], codes: &[String]) -> Vec<String> {
+    codes
+        .iter()
+        .map(|code| label(list, code).to_owned())
+        .collect()
+}
+
+/// Writes a series as in a library catalogue, such as “Classics ; 7”.
+fn numbered(series: Series) -> String {
+    match series.number.as_str() {
+        "" => series.title,
+        number => format!("{} ; {number}", series.title),
+    }
+}
+
 fn people(contributors: &[Contributor]) -> Vec<Person> {
     contributors
         .iter()
@@ -360,6 +417,15 @@ impl Tools {
         let ids: Vec<Uuid> = stored.iter().map(|stored| stored.instance_id).collect();
         let mut copies = browse::copies(&mut conn, &ids, user).await?;
         let mut files = browse::digital(&mut conn, &ids).await?;
+        let related_works = browse::related(&mut conn, id, &record)
+            .await?
+            .into_iter()
+            .map(|related| Related {
+                relationship: related.label.to_owned(),
+                title: related.title,
+                work_id: related.work,
+            })
+            .collect();
         let editions = stored
             .into_iter()
             .map(|stored| Edition {
@@ -384,35 +450,55 @@ impl Tools {
                         url: self.link(&format!("files/{}", file.id)),
                     })
                     .collect(),
+                contributors: people(&stored.record.edition_contributors),
+                title: stored.record.edition_title,
+                subtitle: stored.record.edition_subtitle,
                 edition: stored.record.edition,
                 responsibility: stored.record.responsibility,
                 publisher: stored.record.publisher,
                 place: stored.record.place,
                 published: stored.record.published,
                 extent: stored.record.extent,
-                carrier: label(CARRIERS, &stored.record.carrier).to_owned(),
-                series: stored.record.series,
+                copyright: stored.record.copyright,
+                carriers: labels(CARRIERS, &stored.record.carriers),
+                series: stored.record.series.into_iter().map(numbered).collect(),
                 identifiers: stored
                     .record
                     .identifiers
                     .into_iter()
+                    .filter(|identifier| !identifier.invalid)
                     .map(|identifier| Identifier {
                         scheme: identifier.scheme,
                         value: identifier.value,
+                        note: identifier.qualifier,
                     })
                     .collect(),
             })
             .collect();
+        let title = record.full_title();
+        let (genres, subjects): (Vec<_>, Vec<_>) =
+            record.subjects.into_iter().partition(|s| s.kind == "genre");
         Ok(Work {
             id,
             contributors: people(&record.contributors),
-            title: record.title,
+            title,
             subtitle: record.subtitle,
-            language: record.language,
+            original_title: record.hub,
+            variant_titles: record.variant_titles,
+            languages: record.languages,
+            content: labels(CONTENTS, &record.contents),
             summary: record.summary,
-            subjects: record.subjects.into_iter().map(|s| s.term).collect(),
-            lcc: record.lcc,
-            ddc: record.ddc,
+            subjects: subjects.into_iter().map(|s| s.term).collect(),
+            genres: genres.into_iter().map(|s| s.term).collect(),
+            classifications: record
+                .classifications
+                .into_iter()
+                .map(|classification| Classification {
+                    number: classification.number(),
+                    scheme: classification.scheme,
+                })
+                .collect(),
+            related_works,
             url: self.link(&format!("works/{id}")),
             editions,
         })

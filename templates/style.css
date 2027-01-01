@@ -57,7 +57,7 @@ a:hover { text-decoration-thickness: 2px; }
 :focus-visible { outline: 3px solid light-dark(#0b5cd8, #80d6ff); outline-offset: 3px; }
 
 input, select, textarea, button { font: inherit; color: inherit; }
-input:not([type=radio]), select, textarea {
+input:not([type=radio], [type=checkbox]), select, textarea {
   inline-size: 100%; max-inline-size: 40rem; min-block-size: 2.75rem; padding: .5rem .75rem;
   background: var(--surface); border: 2px solid var(--text); border-radius: .375rem;
 }
@@ -79,6 +79,8 @@ label, legend { font-weight: 700; }
 fieldset { border: 2px solid var(--faint); border-radius: .375rem; margin: 0 0 1.5rem; padding: 1rem; min-inline-size: 0; }
 .field { margin-block-end: 1.25rem; }
 .field label { display: block; margin-block-end: .25rem; }
+.options { margin-block-end: 1.25rem; }
+.options label { display: inline-block; margin-inline-end: 1rem; font-weight: 500; }
 .hint { margin: 0; color: var(--muted); font-size: .9rem; max-inline-size: 45rem; }
 .error { color: var(--bad); font-weight: 600; margin-block: .25rem; }
 .error a { color: inherit; }

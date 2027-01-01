@@ -98,7 +98,7 @@ async fn add_book(client: &Client, title: &str, isbn: &str) -> String {
         ("title", title),
         ("identifiers", identifiers.as_str()),
         ("contributors", "Austen, Jane"),
-        ("language", "eng"),
+        ("languages", "eng"),
         ("published", "2003"),
     ];
     client

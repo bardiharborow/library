@@ -174,6 +174,59 @@ async fn only_migrations_in_a_transaction_are_limited() {
     assert!(error.contains("lock 0, statement 0"), "{error}");
 }
 
+/// Goes back to the tables from before BIBFRAME and forward again, with a book in them.
+#[tokio::test(flavor = "multi_thread")]
+async fn books_survive_the_move_to_bibframe() {
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        found: String,
+    }
+    let config = test_config();
+    app::db::migrate(&config).await.unwrap();
+    let pool = test_pool(&config);
+    let mut conn = pool.get().await.unwrap();
+    let down = include_str!("../migrations/2027-01-02-000002_bibframe/down.sql");
+    let up = include_str!("../migrations/2027-01-02-000002_bibframe/up.sql");
+    conn.batch_execute(down).await.unwrap();
+    conn.batch_execute(
+        r#"INSERT INTO works (id, title, language, lcc, ddc, sources) VALUES
+            ('00000000-0000-0000-0000-000000000001', 'Emma', 'eng', 'PR4034 .E5 2003', '823.7',
+                '{"lcc": "loc", "ddc": "manual"}');
+        INSERT INTO instances (work_id, publisher, published, carrier, series) VALUES
+            ('00000000-0000-0000-0000-000000000001', 'Penguin', '2003', 'nc', 'Classics ; 12');
+        INSERT INTO digital_files (object_key, version, size, media_type, candidate) VALUES
+            ('bibframe.epub', '1', 1, 'application/epub+zip',
+                '{"source": "file", "key": "", "format": "opf", "original": "", "record":
+                    {"title": "A", "language": "eng", "carrier": "", "series": "B"}}');"#,
+    )
+    .await
+    .unwrap();
+    conn.batch_execute(up).await.unwrap();
+    let query = "SELECT concat_ws('/', languages::text, works.sources::text, carriers::text,
+            (SELECT string_agg(concat_ws('|', scheme, class, item), ';' ORDER BY position)
+                FROM classifications WHERE work_id = works.id),
+            (SELECT concat_ws('|', kind, place, agent, date) FROM provision_activities
+                WHERE instance_id = instances.id),
+            (SELECT concat_ws('|', series.title, number) FROM instance_series
+                JOIN series ON series.id = series_id WHERE instance_id = instances.id)) AS found
+        FROM works JOIN instances ON work_id = works.id
+        WHERE works.id = '00000000-0000-0000-0000-000000000001'";
+    let row: Row = sql_query(query).get_result(&mut conn).await.unwrap();
+    assert_eq!(
+        row.found,
+        "{eng}/{\"classifications\": \"manual\"}/{nc}/lcc|PR4034|.E5 2003;ddc|823.7|/\
+         publication||Penguin|2003/Classics|12"
+    );
+    let query = "SELECT candidate::text AS found FROM digital_files
+        WHERE object_key = 'bibframe.epub'";
+    let row: Row = sql_query(query).get_result(&mut conn).await.unwrap();
+    let candidate: app::catalogue::Candidate = serde_json::from_str(&row.found).unwrap();
+    assert_eq!(candidate.record.languages, ["eng"]);
+    assert!(candidate.record.carriers.is_empty());
+    assert_eq!(candidate.record.series[0].title, "B");
+}
+
 /// Migrates against a stand-in server that gives this answer when asked for TLS. Returns the
 /// error, and the first byte that the client sent next, if any.
 async fn connect_to_server_answering(answer: u8, query: &str) -> (String, Option<u8>) {

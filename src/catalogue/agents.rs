@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::store;
 use crate::{
     AppError,
-    schema::{agents, contributions},
+    schema::{agents, contributions, hubs},
 };
 
 #[derive(Debug, Clone, Queryable, Selectable)]
@@ -35,6 +35,16 @@ pub struct Alike {
     pub name: String,
     #[diesel(sql_type = sql_types::BigInt)]
     pub works: i64,
+}
+
+/// The contribution that is left of two that became the same.
+#[derive(QueryableByName)]
+struct Merged {
+    #[diesel(sql_type = sql_types::Uuid)]
+    id: Uuid,
+    /// Whether the other one was the primary one
+    #[diesel(sql_type = sql_types::Bool)]
+    is_primary: bool,
 }
 
 impl Agent {
@@ -133,17 +143,49 @@ pub async fn merge(conn: &mut AsyncPgConnection, id: Uuid, other: Uuid) -> Resul
             "These no longer look like the same person. Go back and reload the page.".to_owned(),
         ));
     }
-    sql_query(
+    let gone: Vec<Merged> = sql_query(
         "DELETE FROM contributions AS extra USING contributions AS kept
         WHERE extra.agent_id = $2 AND kept.agent_id = $1
-            AND extra.work_id = kept.work_id AND extra.role = kept.role",
+            AND extra.work_id = kept.work_id AND extra.role = kept.role
+            AND extra.instance_id IS NOT DISTINCT FROM kept.instance_id
+        RETURNING kept.id, extra.is_primary",
+    )
+    .bind::<sql_types::Uuid, _>(id)
+    .bind::<sql_types::Uuid, _>(other)
+    .load(conn)
+    .await?;
+    // The works are still listed under the same person.
+    let primary = gone
+        .iter()
+        .filter(|gone| gone.is_primary)
+        .map(|gone| gone.id);
+    diesel::update(contributions::table.filter(contributions::id.eq_any(primary)))
+        .set(contributions::is_primary.eq(true))
+        .execute(conn)
+        .await?;
+    diesel::update(contributions::table.filter(contributions::agent_id.eq(other)))
+        .set(contributions::agent_id.eq(id))
+        .execute(conn)
+        .await?;
+    // Hubs with the same title are now the same.
+    sql_query(
+        "UPDATE works SET hub_id = kept.id FROM hubs AS extra JOIN hubs AS kept USING (title)
+        WHERE extra.agent_id = $2 AND kept.agent_id = $1 AND hub_id = extra.id",
     )
     .bind::<sql_types::Uuid, _>(id)
     .bind::<sql_types::Uuid, _>(other)
     .execute(conn)
     .await?;
-    diesel::update(contributions::table.filter(contributions::agent_id.eq(other)))
-        .set(contributions::agent_id.eq(id))
+    sql_query(
+        "DELETE FROM hubs AS extra USING hubs AS kept
+        WHERE extra.agent_id = $2 AND kept.agent_id = $1 AND extra.title = kept.title",
+    )
+    .bind::<sql_types::Uuid, _>(id)
+    .bind::<sql_types::Uuid, _>(other)
+    .execute(conn)
+    .await?;
+    diesel::update(hubs::table.filter(hubs::agent_id.eq(other)))
+        .set(hubs::agent_id.eq(id))
         .execute(conn)
         .await?;
     sql_query(

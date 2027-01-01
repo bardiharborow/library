@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use diesel_async::AsyncConnection;
+use diesel_async::{AsyncConnection, AsyncPgConnection};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use url::Url;
@@ -79,7 +79,7 @@ async fn form(
             .into_iter()
             .find_map(|scheme| Some((scheme, record.identifier(scheme)?.to_owned())))
             .unwrap_or_else(|| ("title", record.title.clone()));
-        title = record.title;
+        title = record.full_title();
     }
     pages::render(&LookupPage {
         user: Some(user),
@@ -261,7 +261,11 @@ async fn show(
             query,
         } = &job
     {
-        let LookupResult { candidates, errors } = result(status.result)?;
+        let LookupResult {
+            mut candidates,
+            errors,
+        } = result(status.result)?;
+        for_work(&mut conn, &mut candidates, *work_id).await?;
         let by_title = matches!(query, sources::Query::Title(_));
         if by_title && which.r#match.is_none() && candidates.len() > 1 {
             return pages::render(&MatchesPage {
@@ -315,6 +319,22 @@ async fn show(
     pages::render(&page)
 }
 
+/// Prepares candidates for adding an edition to a work, if there is one.
+async fn for_work(
+    conn: &mut AsyncPgConnection,
+    candidates: &mut [Candidate],
+    work: Option<Uuid>,
+) -> Result<(), AppError> {
+    if let Some(id) = work {
+        let editions = browse::editions(conn, id).await?;
+        let work = &editions.first().ok_or(AppError::NotFound)?.record;
+        for candidate in candidates {
+            candidate.record = candidate.record.as_edition_of(work);
+        }
+    }
+    Ok(())
+}
+
 fn fields(only_instance: bool) -> Vec<Field> {
     if only_instance {
         Field::INSTANCE.to_vec()
@@ -350,8 +370,12 @@ fn same_book(candidates: &[Candidate], chosen: Option<usize>) -> Vec<(usize, &Ca
         .map_or(&[][..], |book| &book.record.identifiers);
     candidates_with_numbers
         .filter(|(number, candidate)| {
-            let mut identifiers = candidate.record.identifiers.iter();
-            *number == chosen || identifiers.any(|identifier| known.contains(identifier))
+            let mut identifiers = candidate.record.identifiers.iter().filter(|i| !i.invalid);
+            *number == chosen
+                || identifiers.any(|i| {
+                    let mut known = known.iter().filter(|known| !known.invalid);
+                    known.any(|known| known.scheme == i.scheme && known.value == i.value)
+                })
         })
         .collect()
 }
@@ -486,7 +510,8 @@ async fn apply(
             else {
                 return Err(AppError::NotFound);
             };
-            let LookupResult { candidates, .. } = result(status.result)?;
+            let LookupResult { mut candidates, .. } = result(status.result)?;
+            for_work(conn, &mut candidates, work_id).await?;
             let mut stored = match instance_id {
                 Some(id) => Some(store::load(conn, id, true).await?),
                 None => None,

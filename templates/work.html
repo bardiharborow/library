@@ -1,20 +1,26 @@
 {% extends "base.html" %}
 {% import "art.html" as a %}
-{% block title %}{{ record.title }}{% endblock %}
+{% block title %}{{ record.full_title() }}{% endblock %}
 {% block main %}
+{% let title = record.full_title() %}
 <div class="work">
-{% call a::art(cover, id, record.title, "Cover", false, true) %}{% endcall %}
+{% call a::art(cover, id, title, "Cover", false, true) %}{% endcall %}
 <div>
-<h1 {% if !language_tag.is_empty() %}lang="{{ language_tag }}"{% endif %}>{{ record.title }}{% if !record.subtitle.is_empty() %}<span class="subtitle">: {{ record.subtitle }}</span>{% endif %}</h1>
+<h1 {% if !language_tag.is_empty() %}lang="{{ language_tag }}"{% endif %}>{{ title }}{% if !record.subtitle.is_empty() %}<span class="subtitle">: {{ record.subtitle }}</span>{% endif %}</h1>
 {% if !contributors.is_empty() %}
 <p class="by">{% for c in contributors %}{% if !loop.first %}; {% endif %}<a href="/agents/{{ c.id }}">{{ c.name }}</a>{% if c.note != "author" %} ({{ c.note }}){% endif %}{% endfor %}</p>
 {% endif %}
 {% for line in record.summary.lines() %}<p>{{ line }}</p>{% endfor %}
 <dl>
-  {% if !record.language.is_empty() %}<dt>Language</dt><dd><a href="https://id.loc.gov/vocabulary/languages/{{ record.language }}" rel="noreferrer">{% if language.is_empty() %}{{ record.language }}{% else %}{{ language }}{% endif %}</a></dd>{% endif %}
-  {% if !record.lcc.is_empty() %}<dt>Library of Congress class</dt><dd>{{ record.lcc }}</dd>{% endif %}
-  {% if !record.ddc.is_empty() %}<dt>Dewey class</dt><dd>{{ record.ddc }}</dd>{% endif %}
+  {% if !record.hub.is_empty() %}<dt>Original title</dt><dd>{{ record.hub }}</dd>{% endif %}
+  {% if !record.variant_titles.is_empty() %}<dt>Other titles</dt><dd>{{ record.variant_titles|join("; ") }}</dd>{% endif %}
+  {% if !languages.is_empty() %}<dt>Language</dt><dd>{% for (code, name) in languages %}{% if !loop.first %}, {% endif %}<a href="https://id.loc.gov/vocabulary/languages/{{ code }}" rel="noreferrer">{{ name }}</a>{% endfor %}</dd>{% endif %}
+  {% if !record.contents.is_empty() %}<dt>Content</dt><dd>{{ self.contents() }}</dd>{% endif %}
+  {% for c in record.classifications %}<dt>{% if c.scheme == "lcc" %}Library of Congress class{% else if c.scheme == "ddc" %}Dewey class{% else %}{{ c.scheme|upper }}{% endif %}</dt><dd>{{ c.number() }}</dd>{% endfor %}
+  {% if !genres.is_empty() %}<dt>Genres</dt><dd><ul class="tags">{% for s in genres %}<li><a href="/subjects/{{ s.id }}">{{ s.name }}</a></li>{% endfor %}</ul></dd>{% endif %}
   {% if !subjects.is_empty() %}<dt>Subjects</dt><dd><ul class="tags">{% for s in subjects %}<li><a href="/subjects/{{ s.id }}">{{ s.name }}</a></li>{% endfor %}</ul></dd>{% endif %}
+  {% if !versions.is_empty() %}<dt>Other versions</dt><dd><ul class="tags">{% for v in versions %}<li><a href="/works/{{ v.id }}">{{ v.title }}</a>{% if !v.language.is_empty() %} ({{ v.language }}){% endif %}</li>{% endfor %}</ul></dd>{% endif %}
+  {% for r in related %}<dt>{{ r.label }}</dt><dd>{% if let Some(work) = r.work %}<a href="/works/{{ work }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}</dd>{% endfor %}
 </dl>
 </div>
 </div>
@@ -25,16 +31,20 @@
 <article aria-labelledby="edition-{{ edition_id }}">
   <h3 id="edition-{{ edition_id }}">{% if r.publisher.is_empty() && r.published.is_empty() %}Edition{% else %}{{ r.publisher }}{% if !r.publisher.is_empty() && !r.published.is_empty() %}, {% endif %}{{ r.published }}{% endif %}</h3>
   {# The first one is already at the top. #}
-  {% if edition.stored.cover.is_some() && edition.stored.cover != cover %}{% call a::art(edition.stored.cover, id, record.title, "Cover", true, false) %}{% endcall %}{% endif %}
+  {% if edition.stored.cover.is_some() && edition.stored.cover != cover %}{% call a::art(edition.stored.cover, id, title, "Cover", true, false) %}{% endcall %}{% endif %}
   <dl>
     {% if librarian %}<dt>ID</dt><dd>{{ edition_id }}</dd>{% endif %}
-    {% if !r.carrier.is_empty() %}<dt>Type</dt><dd>{{ edition.carrier() }}</dd>{% endif %}
+    {% if !r.edition_title.is_empty() %}<dt>Title</dt><dd>{{ r.edition_title }}{% if !r.edition_subtitle.is_empty() %}: {{ r.edition_subtitle }}{% endif %}</dd>{% endif %}
+    {% if !r.carriers.is_empty() %}<dt>Type</dt><dd>{{ edition.carriers() }}</dd>{% endif %}
     {% if !r.edition.is_empty() %}<dt>Edition</dt><dd>{{ r.edition }}</dd>{% endif %}
     {% if !r.place.is_empty() %}<dt>Place</dt><dd>{{ r.place }}</dd>{% endif %}
     {% if !r.extent.is_empty() %}<dt>Extent</dt><dd>{{ r.extent }}</dd>{% endif %}
-    {% if !r.series.is_empty() %}<dt>Series</dt><dd>{{ r.series }}</dd>{% endif %}
+    {% if !r.copyright.is_empty() %}<dt>Copyright</dt><dd>{{ r.copyright }}</dd>{% endif %}
+    {% for (kind, text) in edition.provisions() %}<dt>{{ kind }}</dt><dd>{{ text }}</dd>{% endfor %}
+    {% for s in edition.series %}<dt>Series</dt><dd><a href="/series/{{ s.id }}">{{ s.name }}</a>{% if !s.note.is_empty() %}, {{ s.note }}{% endif %}</dd>{% endfor %}
+    {% if !edition.contributors.is_empty() %}<dt>Contributors</dt><dd>{% for c in edition.contributors %}{% if !loop.first %}; {% endif %}<a href="/agents/{{ c.id }}">{{ c.name }}</a> ({{ c.note }}){% endfor %}</dd>{% endif %}
     {% if !r.responsibility.is_empty() %}<dt>By</dt><dd>{{ r.responsibility }}</dd>{% endif %}
-    {% for i in r.identifiers %}<dt>{{ i.scheme|upper }}</dt><dd>{{ i.value }}</dd>{% endfor %}
+    {% for i in r.identifiers %}<dt>{{ i.scheme|upper }}</dt><dd>{{ i.value }}{% if !i.qualifier.is_empty() %} ({{ i.qualifier }}){% endif %}{% if i.invalid %} (invalid){% endif %}</dd>{% endfor %}
   </dl>
   {% if !edition.files.is_empty() %}
   <h4>Download</h4>

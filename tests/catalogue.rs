@@ -10,7 +10,7 @@ use std::{
 
 use app::{
     AppState, jobs,
-    schema::{covers as covers_table, jobs as jobs_table, source_records},
+    schema::{contributions, covers as covers_table, jobs as jobs_table, source_records},
     sources::{Library, OpenLibrary, Wikidata},
 };
 use axum::{
@@ -55,10 +55,10 @@ async fn records_are_added_found_edited_and_deleted() {
                 "García Márquez, Gabriel | aut\nRabassa, Gregory | trl",
             ),
             ("subjects", "Macondo | lcsh"),
-            ("language", "spa"),
+            ("languages", "spa"),
             ("publisher", "Sudamericana"),
             ("published", "1967"),
-            ("carrier", "nc"),
+            ("carriers", "nc"),
             ("identifiers", "isbn 0-14-143951-3"),
         ],
     );
@@ -147,7 +147,7 @@ async fn editions_share_a_work() {
     let page = client
         .post(
             &format!("/instances/new?work={work}"),
-            &[("publisher", "Penguin"), ("carrier", "cr")],
+            &[("publisher", "Penguin"), ("carriers.cr", "on")],
         )
         .await;
     assert_eq!(page.location(), format!("/works/{work}"));
@@ -431,7 +431,7 @@ async fn values_are_picked_from_several_sources() {
         ("contributors", "0"),
         ("identifiers", "0"),
         ("subjects", "2"),
-        ("lcc", "none"),
+        ("classifications", "none"),
     ];
     let page = client.post(&format!("{job}/apply"), &picks).await;
     let work = page.location().to_owned();
@@ -445,7 +445,9 @@ async fn values_are_picked_from_several_sources() {
     page.assert_contains("From: Open Library");
     page.assert_contains("From: Library of Congress");
     page.assert_contains("From: Wikidata");
-    page.assert_contains("novel of manners | wikidata | http://www.wikidata.org/entity/Q538812");
+    page.assert_contains(
+        "novel of manners | wikidata | http://www.wikidata.org/entity/Q538812 | genre",
+    );
 
     let page = client.post(&format!("{job}/apply"), &picks).await;
     assert_eq!(page.status, StatusCode::CONFLICT);
@@ -866,6 +868,7 @@ async fn links_have_no_database_ids() {
         &[
             ("contributors", "Austen, Jane | aut"),
             ("subjects", "England | lcsh"),
+            ("series", "Novels | 1"),
         ],
     );
     let (work, instance) = add(&client, &form).await;
@@ -903,7 +906,7 @@ async fn links_have_no_database_ids() {
             }
         }
     }
-    for kind in ["agents", "subjects", "items", "holds"] {
+    for kind in ["agents", "subjects", "series", "items", "holds"] {
         let start = format!("/{kind}/");
         assert!(seen.iter().any(|path| path.starts_with(&start)), "{kind}");
     }
@@ -1064,4 +1067,299 @@ async fn librarians_upload_and_remove_covers() {
     };
     assert_eq!(count(23).await, 2);
     assert_eq!(count(25).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_field_is_saved_and_shown() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let form = [
+        ("title", "Faust"),
+        ("subtitle", "a tragedy"),
+        ("part_number", "Part 1"),
+        ("part_name", "Gretchen"),
+        ("variant_titles", "Doctor Faust\nFaustus"),
+        ("hub", "Faust, ein Fragment"),
+        (
+            "contributors",
+            "Kyd, Thomas | edt\nGoethe, Johann | aut\nSmith Family | ctb |  | family",
+        ),
+        ("languages", "eng ger"),
+        ("contents.txt", "on"),
+        ("contents.sti", "on"),
+        ("summary", "A bargain."),
+        (
+            "subjects",
+            "Devil | lcsh\nDrama | lcgft |  | genre\nGermany | lcsh |  | place",
+        ),
+        (
+            "classifications",
+            "lcc | PT2026 | .F2\nddc | 832.6\nudc | 821",
+        ),
+        ("relations", "derivativeOf | Urfaust"),
+        ("edition_title", "The Faust"),
+        ("edition_subtitle", "retold"),
+        ("edition_contributors", "Binder, Bo | bnd"),
+        ("responsibility", "by Goethe"),
+        ("edition", "2nd ed."),
+        ("publisher", "Cotta"),
+        ("place", "Tübingen"),
+        ("published", "1808"),
+        ("copyright", "1807"),
+        (
+            "provisions",
+            "distribution | Berlin | Distributor | 1809\npublication |  | Second",
+        ),
+        ("extent", "309 pages"),
+        ("carriers.nc", "on"),
+        ("carriers.cd", "on"),
+        ("series", "Classics | 7\nDramas"),
+        (
+            "identifiers",
+            "isbn 9780141439518 | paperback\nisbn 1 | e-book | invalid",
+        ),
+    ];
+    let (work, instance) = add(&client, &form).await;
+    let page = client.get(&format!("/works/{work}")).await;
+    for text in [
+        "Faust. Part 1, Gretchen<span class=\"subtitle\">: a tragedy</span>",
+        "<dd>Faust, ein Fragment</dd>",
+        "<dd>Doctor Faust; Faustus</dd>",
+        ">English</a>, <a",
+        ">German</a>",
+        "<dd>text, still image</dd>",
+        "<dt>Library of Congress class</dt><dd>PT2026 .F2</dd>",
+        "<dt>Dewey class</dt><dd>832.6</dd>",
+        "<dt>UDC</dt><dd>821</dd>",
+        "<dt>Based on</dt><dd>Urfaust</dd>",
+        "<dt>Title</dt><dd>The Faust: retold</dd>",
+        ">Bo Binder</a> (bnd)",
+        "Cotta, 1808",
+        "<dt>Copyright</dt><dd>1807</dd>",
+        "<dt>Distributed</dt><dd>Berlin, Distributor, 1809</dd>",
+        "<dt>Published</dt><dd>Second</dd>",
+        "<dd>volume, computer disc</dd>",
+        ">Classics</a>, 7</dd>",
+        ">Dramas</a></dd>",
+        "9780141439518 (paperback)",
+        "1 (e-book) (invalid)",
+    ] {
+        page.assert_contains(text);
+    }
+    let genres = page.body.split_once("<dt>Genres</dt>").unwrap().1;
+    let genres = genres.split("</dd>").next().unwrap();
+    assert!(genres.contains(">Drama</a>") && !genres.contains("Devil"));
+
+    // The form has what was saved, and saving it again changes nothing.
+    let edit = format!("/instances/{instance}/edit");
+    let before = client.get(&edit).await.body;
+    for (key, value) in &form {
+        if key.contains('.') {
+            assert!(before.contains(&format!("name=\"{key}\" checked")), "{key}");
+        } else {
+            assert!(before.contains(value), "{key}");
+        }
+    }
+    assert!(before.contains("name=\"carriers.cr\" >"));
+    client.post(&edit, &form).await;
+    assert_eq!(client.get(&edit).await.body, before);
+
+    for query in [
+        "faustus", "fragment", "gretchen", "retold", "dramas", "cotta",
+    ] {
+        let page = client.get(&format!("/?q={query}")).await;
+        page.assert_contains(&work.to_string());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn translations_are_listed_together() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let version = |title, language, people| {
+        vec![
+            ("title", title),
+            ("hub", "Cien años de soledad"),
+            ("languages", language),
+            ("contributors", people),
+        ]
+    };
+    let gabo = "García Márquez, Gabriel";
+    let (spanish, _) = add(&client, &version("Cien años de soledad", "spa", gabo)).await;
+    let (english, instance) = add(&client, &version("One Hundred Years", "eng", gabo)).await;
+    // Another book with the same title
+    let (other, _) = add(&client, &version("Hundert Jahre", "ger", "Someone, Else")).await;
+    let page = client.get(&format!("/works/{spanish}")).await;
+    page.assert_contains("<dt>Other versions</dt>");
+    page.assert_contains(&format!(
+        "<a href=\"/works/{english}\">One Hundred Years</a> (English)"
+    ));
+    assert!(!page.body.contains(&other.to_string()));
+
+    // Without the original title, it is on its own.
+    let form = book("One Hundred Years", &[("contributors", gabo)]);
+    client
+        .post(&format!("/instances/{instance}/edit"), &form)
+        .await;
+    let page = client.get(&format!("/works/{spanish}")).await;
+    assert!(!page.body.contains("Other versions"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn versions_stay_together_when_people_are_merged() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let add_version = async |title: &str, people: &str| {
+        let form = [("title", title), ("hub", "Emma"), ("contributors", people)];
+        add(&client, &form).await.0
+    };
+    let first = add_version("Emma (English)", "Austen, Jane |  |  |  | 1775-1817").await;
+    let second = add_version("Emma (French)", "Jane Austen").await;
+    // Listed under both, but the one that is merged is the main one.
+    let both = "Jane Austen | aut |  |  |  | main\nAusten, Jane |  |  |  | 1775-1817";
+    let third = add_version("Emma (German)", both).await;
+    let kept = agent(&client.get(&format!("/works/{first}")).await.body);
+    let other = agent(&client.get(&format!("/works/{second}")).await.body);
+    let page = client
+        .post(&format!("/agents/{kept}/merge"), &[("other", &other)])
+        .await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER);
+    let page = client.get(&format!("/works/{first}")).await;
+    page.assert_contains(&second.to_string());
+    page.assert_contains(&third.to_string());
+    let mut conn = state.db.get().await.unwrap();
+    let primary: i64 = contributions::table
+        .filter(contributions::work_id.eq(third))
+        .filter(contributions::is_primary)
+        .count()
+        .get_result(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(primary, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn related_works_link_both_ways() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let (first, instance) = add(&client, &book("Northern Lights", &[])).await;
+    let relation = format!("precededBy |  | {first}");
+    let (second, _) = add(
+        &client,
+        &book("The Subtle Knife", &[("relations", &relation)]),
+    )
+    .await;
+    let second_path = format!("/works/{second}");
+    client.get(&second_path).await.assert_contains(&format!(
+        "<dt>Preceded by</dt><dd><a href=\"/works/{first}\">Northern Lights</a>"
+    ));
+    let first_path = format!("/works/{first}");
+    client.get(&first_path).await.assert_contains(&format!(
+        "<dt>Followed by</dt><dd><a href=\"/works/{second}\">The Subtle Knife</a>"
+    ));
+
+    // Links show the title that the work has now.
+    let edit = format!("/instances/{instance}/edit");
+    let back = format!("succeededBy |  | {second}");
+    client
+        .post(&edit, &book("The Golden Compass", &[("relations", &back)]))
+        .await;
+    client
+        .get(&second_path)
+        .await
+        .assert_contains(">The Golden Compass</a>");
+    // Both works name each other, but it is only listed once.
+    let page = client.get(&first_path).await;
+    assert_eq!(page.body.matches(&second.to_string()).count(), 1);
+
+    let itself = format!("partOf |  | {first}");
+    let missing = format!("partOf |  | {instance}");
+    for wrong in [&itself, &missing] {
+        let page = client
+            .post(&edit, &book("Lights", &[("relations", wrong)]))
+            .await;
+        assert_eq!(page.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_works_are_still_named() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let (first, _) = add(&client, &book("Northern Lights", &[])).await;
+    let relation = format!("precededBy |  | {first}");
+    let (second, _) = add(&client, &book("Knife", &[("relations", &relation)])).await;
+    client.post(&format!("/works/{first}/delete"), &[]).await;
+    client
+        .get(&format!("/works/{second}"))
+        .await
+        .assert_contains("<dt>Preceded by</dt><dd>Northern Lights</dd>");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn series_and_people_lead_to_works() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let (emma, _) = add(
+        &client,
+        &book(
+            "Emma",
+            &[
+                ("series", "Classics | 1"),
+                ("contributors", "Austen, Jane, 1775-1817"),
+            ],
+        ),
+    )
+    .await;
+    let subject = "Austen, Jane, 1775-1817--Influence | lcsh |  | person\nAusten, Jane | lcsh";
+    add(
+        &client,
+        &book(
+            "Her life",
+            &[("series", "Classics | 2"), ("subjects", subject)],
+        ),
+    )
+    .await;
+    let page = client.get(&format!("/works/{emma}")).await;
+    let (_, rest) = page.body.split_once("href=\"/series/").unwrap();
+    let series = format!("/series/{}", rest.split('"').next().unwrap());
+    let list = client.get(&series).await;
+    list.assert_contains("Classics</h1>");
+    list.assert_contains("<p>2 works</p>");
+    let missing = client.get(&format!("/series/{emma}")).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let id = agent(&page.body);
+    let list = client.get(&format!("/agents/{id}")).await;
+    list.assert_contains("<p>1 work</p>");
+    list.assert_contains(&format!("/agents/{id}/about"));
+    let list = client.get(&format!("/agents/{id}/about")).await;
+    list.assert_contains("<p>1 work</p>");
+    list.assert_contains("Her life");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn editions_can_have_their_own_title() {
+    let state = with_catalogues(&Catalogues::default()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let (work, _) = add(&client, &book("First Impressions", &[])).await;
+    let path = format!("/lookup?work={work}");
+    let job = look_up(&client, &state, &path, "isbn", "9780141439518").await;
+    let page = client.get(&job).await;
+    page.assert_contains("name=\"edition_title\" value=\"0\" checked");
+    let picks = [("edition_title", "0"), ("publisher", "0")];
+    client.post(&format!("{job}/apply"), &picks).await;
+    let page = client.get(&format!("/works/{work}")).await;
+    page.assert_contains("First Impressions</h1>");
+    page.assert_contains("<dt>Title</dt><dd>Pride and prejudice</dd>");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_numbers_do_not_make_duplicates() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let wrong = [("identifiers", "isbn 9780141439518 |  | invalid")];
+    add(&client, &book("Another", &wrong)).await;
+    let page = import(&client, &state, LOC).await;
+    page.assert_contains("Added 1. Skipped 0");
 }

@@ -82,7 +82,7 @@ pub async fn loans(
         .order((loans::due_on, loans::lent_on, loans::id))
         .select((
             loans::id,
-            (works::id, instances::cover_id, works::title),
+            (works::id, instances::cover_id, works::full_title),
             loans::due_on,
             loans::renewals,
         ))
@@ -110,7 +110,7 @@ pub async fn holds(conn: &mut AsyncPgConnection, user: &User) -> Result<Vec<Hold
         .order((holds::created_at, holds::id))
         .select((
             holds::id,
-            (works::id, instances::cover_id, works::title),
+            (works::id, instances::cover_id, works::full_title),
             holds::pickup_by,
         ))
         .load(conn)

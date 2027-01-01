@@ -227,7 +227,7 @@ pub async fn give_back(
     let title = instances::table
         .inner_join(works::table)
         .filter(instances::id.eq(item.instance_id))
-        .select(works::title)
+        .select(works::full_title)
         .first(conn)
         .await?;
     let waiting = holds::table

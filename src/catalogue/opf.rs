@@ -98,7 +98,7 @@ pub fn read(package: &str) -> anyhow::Result<Record> {
                 dates: String::new(),
                 role: role.unwrap_or_else(|| default.to_owned()),
                 uri: String::new(),
-                display_name: String::new(),
+                ..Contributor::default()
             }
         }
     };
@@ -109,11 +109,14 @@ pub fn read(package: &str) -> anyhow::Result<Record> {
         title: title_of("main").unwrap_or_else(|| first("title")),
         subtitle: title_of("subtitle").unwrap_or_default(),
         contributors,
-        language: language::from_tag(&first("language")),
+        languages: vec![language::from_tag(&first("language"))],
+        // Not all have any, but those without are rare.
+        contents: vec!["txt".to_owned()],
         summary: strip_tags(&first("description")),
         subjects: all("subject")
             .iter()
             .map(|subject| Subject {
+                kind: "topic".to_owned(),
                 scheme: "local".to_owned(),
                 term: subject.text.clone(),
                 uri: String::new(),
@@ -121,7 +124,7 @@ pub fn read(package: &str) -> anyhow::Result<Record> {
             .collect(),
         publisher: first("publisher"),
         published: first("date").chars().take_while(|c| *c != 'T').collect(),
-        carrier: "cr".to_owned(),
+        carriers: vec!["cr".to_owned()],
         identifiers: all("identifier")
             .iter()
             .map(|identifier| {
@@ -130,6 +133,7 @@ pub fn read(package: &str) -> anyhow::Result<Record> {
                     // Checked later, which drops anything that isn't one.
                     scheme: "isbn".to_owned(),
                     value: text.rsplit(':').next().unwrap_or_default().to_owned(),
+                    ..Identifier::default()
                 }
             })
             .collect(),
@@ -186,10 +190,10 @@ mod tests {
         );
         assert_eq!(record.get(Field::Identifiers), "isbn 9780141439518");
         assert_eq!(record.get(Field::Subjects), "Love | local");
-        assert_eq!(record.language, "eng");
+        assert_eq!(record.languages, ["eng"]);
         assert_eq!(record.published, "2003-01-30");
         assert_eq!(record.summary, "Truth universally acknowledged");
-        assert_eq!(record.carrier, "cr");
+        assert_eq!(record.carriers, ["cr"]);
     }
 
     #[test]

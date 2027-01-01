@@ -86,7 +86,7 @@ async fn form(
     pages::render(&CoverPage {
         user: Some(user),
         instance: id,
-        title: stored.record.title,
+        title: stored.record.full_title(),
         cover: stored.cover,
     })
 }

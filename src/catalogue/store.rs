@@ -2,19 +2,26 @@
 //!
 //! Functions that change something make several queries, so call them in a transaction.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    hash::Hash,
+};
 
 use diesel::{dsl::sql, prelude::*, sql_query, sql_types};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Candidate, Contributor, Field, Identifier, Record, Subject, record};
+use super::{
+    Candidate, Classification, Contributor, Field, Identifier, Provision, Record, Relation, Series,
+    Subject, record,
+};
 use crate::{
     AppError,
     schema::{
-        agents, contributions, identifiers, instances, items, source_records, subjects,
-        work_subjects, works,
+        agents, classifications, contributions, hubs, identifiers, instance_series, instances,
+        items, provision_activities, relations, series, source_records, subjects, work_subjects,
+        works,
     },
 };
 
@@ -35,6 +42,17 @@ pub struct Stored {
     pub sources: Sources,
 }
 
+/// Diesel expects that lists in the database can have gaps. Ours never do.
+type Codes = Vec<Option<String>>;
+
+fn to_codes(values: &[String]) -> Codes {
+    values.iter().cloned().map(Some).collect()
+}
+
+fn from_codes(values: Codes) -> Vec<String> {
+    values.into_iter().flatten().collect()
+}
+
 #[derive(Queryable, Selectable, Identifiable, Insertable, AsChangeset)]
 #[diesel(table_name = works, check_for_backend(diesel::pg::Pg))]
 struct WorkRow {
@@ -42,10 +60,12 @@ struct WorkRow {
     id: Uuid,
     title: String,
     subtitle: String,
-    language: String,
+    part_number: String,
+    part_name: String,
+    variant_titles: Codes,
+    languages: Codes,
+    contents: Codes,
     summary: String,
-    lcc: String,
-    ddc: String,
     sources: Value,
 }
 
@@ -55,14 +75,13 @@ struct InstanceRow {
     #[diesel(skip_insertion)]
     id: Uuid,
     work_id: Uuid,
+    title: String,
+    subtitle: String,
     responsibility: String,
     edition: String,
-    publisher: String,
-    place: String,
-    published: String,
+    copyright: String,
     extent: String,
-    carrier: String,
-    series: String,
+    carriers: Codes,
     sources: Value,
 }
 
@@ -73,10 +92,12 @@ impl WorkRow {
             id,
             title: record.title,
             subtitle: record.subtitle,
-            language: record.language,
+            part_number: record.part_number,
+            part_name: record.part_name,
+            variant_titles: to_codes(&record.variant_titles),
+            languages: to_codes(&record.languages),
+            contents: to_codes(&record.contents),
             summary: record.summary,
-            lcc: record.lcc,
-            ddc: record.ddc,
             sources: sources_of(&Field::WORK, sources),
         }
     }
@@ -88,14 +109,13 @@ impl InstanceRow {
         Self {
             id,
             work_id,
+            title: record.edition_title,
+            subtitle: record.edition_subtitle,
             responsibility: record.responsibility,
             edition: record.edition,
-            publisher: record.publisher,
-            place: record.place,
-            published: record.published,
+            copyright: record.copyright,
             extent: record.extent,
-            carrier: record.carrier,
-            series: record.series,
+            carriers: to_codes(&record.carriers),
             sources: sources_of(&Field::INSTANCE, sources),
         }
     }
@@ -138,7 +158,7 @@ pub async fn create(
             .returning(works::id)
             .get_result(conn)
             .await?;
-        write_lists(conn, id, record).await?;
+        write_work_lists(conn, id, record).await?;
         id
     };
     let instance_id = diesel::insert_into(instances::table)
@@ -146,7 +166,7 @@ pub async fn create(
         .returning(instances::id)
         .get_result(conn)
         .await?;
-    write_identifiers(conn, instance_id, record).await?;
+    write_instance_lists(conn, instance_id, work_id, record).await?;
     index(conn, work_id).await?;
     Ok(instance_id)
 }
@@ -174,8 +194,8 @@ pub async fn update(conn: &mut AsyncPgConnection, stored: &Stored) -> Result<(),
         ))
         .execute(conn)
         .await?;
-    write_lists(conn, *work_id, record).await?;
-    write_identifiers(conn, *instance_id, record).await?;
+    write_work_lists(conn, *work_id, record).await?;
+    write_instance_lists(conn, *instance_id, *work_id, record).await?;
     index(conn, *work_id).await
 }
 
@@ -206,62 +226,42 @@ pub async fn load_many(
     conn: &mut AsyncPgConnection,
     ids: &[Uuid],
 ) -> Result<Vec<Stored>, AppError> {
-    let rows: Vec<(InstanceRow, WorkRow, Option<Uuid>)> = instances::table
-        .inner_join(works::table)
+    let rows: Vec<(InstanceRow, WorkRow, Option<Uuid>, Option<String>)> = instances::table
+        .inner_join(works::table.left_join(hubs::table))
         .filter(instances::id.eq_any(ids))
         .select((
             InstanceRow::as_select(),
             WorkRow::as_select(),
             instances::cover_id,
+            hubs::title.nullable(),
         ))
         .load(conn)
         .await?;
-    let work_ids: Vec<Uuid> = rows.iter().map(|(_, work, _)| work.id).collect();
+    let work_ids: Vec<Uuid> = rows.iter().map(|(_, work, ..)| work.id).collect();
     let contributors = contributors(conn, &work_ids).await?;
-    let mut subjects: HashMap<Uuid, Vec<Subject>> = HashMap::new();
-    for (work_id, scheme, term, uri) in work_subjects::table
-        .inner_join(subjects::table)
-        .filter(work_subjects::work_id.eq_any(&work_ids))
-        .order(work_subjects::position)
-        .select((
-            work_subjects::work_id,
-            subjects::scheme,
-            subjects::term,
-            subjects::uri,
-        ))
-        .load::<(Uuid, String, String, String)>(conn)
-        .await?
-    {
-        subjects
-            .entry(work_id)
-            .or_default()
-            .push(Subject { scheme, term, uri });
-    }
-    let mut found: HashMap<Uuid, Vec<Identifier>> = HashMap::new();
-    for (id, scheme, value) in identifiers::table
-        .filter(identifiers::instance_id.eq_any(ids))
-        .order(identifiers::position)
-        .select((
-            identifiers::instance_id,
-            identifiers::scheme,
-            identifiers::value,
-        ))
-        .load::<(Uuid, String, String)>(conn)
-        .await?
-    {
-        found
-            .entry(id)
-            .or_default()
-            .push(Identifier { scheme, value });
-    }
+    let subjects = subjects(conn, &work_ids).await?;
+    let classifications = classifications(conn, &work_ids).await?;
+    let relations = relations(conn, &work_ids).await?;
+    let mut provisions = provisions(conn, ids).await?;
+    let mut series = series_of(conn, ids).await?;
+    let mut found = identifiers(conn, ids).await?;
 
     let mut stored: Vec<Stored> = rows
         .into_iter()
-        .map(|(instance, work, cover)| {
+        .map(|(instance, work, cover, hub)| {
             let mut sources = Sources::new();
             for value in [work.sources, instance.sources] {
                 sources.extend(serde_json::from_value::<Sources>(value).unwrap_or_default());
             }
+            let mut provisions = provisions.remove(&instance.id).unwrap_or_default();
+            let first = provisions.iter().position(|p| p.kind == "publication");
+            let publication = first.map(|first| provisions.remove(first));
+            let (publisher, place, date) =
+                publication.map_or_default(|p| (p.agent, p.place, p.date));
+            let contributors_of = |instance: Option<Uuid>| {
+                let found = contributors.get(&(work.id, instance));
+                found.cloned().unwrap_or_default()
+            };
             Stored {
                 instance_id: instance.id,
                 work_id: work.id,
@@ -270,20 +270,30 @@ pub async fn load_many(
                 record: Record {
                     title: work.title,
                     subtitle: work.subtitle,
-                    contributors: contributors.get(&work.id).cloned().unwrap_or_default(),
-                    language: work.language,
+                    part_number: work.part_number,
+                    part_name: work.part_name,
+                    variant_titles: from_codes(work.variant_titles),
+                    hub: hub.unwrap_or_default(),
+                    contributors: contributors_of(None),
+                    languages: from_codes(work.languages),
+                    contents: from_codes(work.contents),
                     summary: work.summary,
                     subjects: subjects.get(&work.id).cloned().unwrap_or_default(),
-                    lcc: work.lcc,
-                    ddc: work.ddc,
+                    classifications: classifications.get(&work.id).cloned().unwrap_or_default(),
+                    relations: relations.get(&work.id).cloned().unwrap_or_default(),
+                    edition_title: instance.title,
+                    edition_subtitle: instance.subtitle,
+                    edition_contributors: contributors_of(Some(instance.id)),
                     responsibility: instance.responsibility,
                     edition: instance.edition,
-                    publisher: instance.publisher,
-                    place: instance.place,
-                    published: instance.published,
+                    publisher,
+                    place,
+                    published: date,
+                    copyright: instance.copyright,
+                    provisions,
                     extent: instance.extent,
-                    carrier: instance.carrier,
-                    series: instance.series,
+                    carriers: from_codes(instance.carriers),
+                    series: series.remove(&instance.id).unwrap_or_default(),
                     identifiers: found.remove(&instance.id).unwrap_or_default(),
                 },
             }
@@ -293,37 +303,216 @@ pub async fn load_many(
     Ok(stored)
 }
 
+/// Collects values by what they belong to. Keeps their order.
+fn group<K: Eq + Hash, V>(rows: impl IntoIterator<Item = (K, V)>) -> HashMap<K, Vec<V>> {
+    let mut groups: HashMap<K, Vec<V>> = HashMap::new();
+    for (key, value) in rows {
+        groups.entry(key).or_default().push(value);
+    }
+    groups
+}
+
+/// Lists contributors by work, and by instance for those who only contributed to that one.
 async fn contributors(
     conn: &mut AsyncPgConnection,
     work_ids: &[Uuid],
-) -> Result<HashMap<Uuid, Vec<Contributor>>, AppError> {
-    let mut found: HashMap<Uuid, Vec<Contributor>> = HashMap::new();
-    for (work_id, role, kind, name, dates, uri, display_name) in contributions::table
+) -> Result<HashMap<(Uuid, Option<Uuid>), Vec<Contributor>>, AppError> {
+    type Names = (String, String, String, String, String);
+    type Row = ((Uuid, Option<Uuid>), String, bool, Names);
+    let rows: Vec<Row> = contributions::table
         .inner_join(agents::table)
         .filter(contributions::work_id.eq_any(work_ids))
         .order((contributions::work_id, contributions::position))
         .select((
-            contributions::work_id,
+            (contributions::work_id, contributions::instance_id),
             contributions::role,
-            agents::kind,
-            agents::short_name,
-            agents::dates,
-            agents::uri,
-            agents::display_name,
+            contributions::is_primary,
+            (
+                agents::kind,
+                agents::short_name,
+                agents::dates,
+                agents::uri,
+                agents::display_name,
+            ),
         ))
-        .load::<(Uuid, String, String, String, String, String, String)>(conn)
-        .await?
-    {
-        found.entry(work_id).or_default().push(Contributor {
-            kind,
-            name,
-            dates,
-            role,
-            uri,
-            display_name,
-        });
-    }
-    Ok(found)
+        .load(conn)
+        .await?;
+    Ok(group(rows.into_iter().map(
+        |(key, role, primary, names)| {
+            let (kind, name, dates, uri, display_name) = names;
+            let contributor = Contributor {
+                kind,
+                name,
+                dates,
+                role,
+                uri,
+                primary,
+                display_name,
+            };
+            (key, contributor)
+        },
+    )))
+}
+
+async fn subjects(
+    conn: &mut AsyncPgConnection,
+    work_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Subject>>, AppError> {
+    let rows: Vec<(Uuid, String, String, String, String)> = work_subjects::table
+        .inner_join(subjects::table)
+        .filter(work_subjects::work_id.eq_any(work_ids))
+        .order(work_subjects::position)
+        .select((
+            work_subjects::work_id,
+            subjects::kind,
+            subjects::scheme,
+            subjects::term,
+            subjects::uri,
+        ))
+        .load(conn)
+        .await?;
+    Ok(group(rows.into_iter().map(
+        |(id, kind, scheme, term, uri)| {
+            let subject = Subject {
+                kind,
+                scheme,
+                term,
+                uri,
+            };
+            (id, subject)
+        },
+    )))
+}
+
+async fn classifications(
+    conn: &mut AsyncPgConnection,
+    work_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Classification>>, AppError> {
+    let rows: Vec<(Uuid, String, String, String)> = classifications::table
+        .filter(classifications::work_id.eq_any(work_ids))
+        .order(classifications::position)
+        .select((
+            classifications::work_id,
+            classifications::scheme,
+            classifications::class,
+            classifications::item,
+        ))
+        .load(conn)
+        .await?;
+    Ok(group(rows.into_iter().map(|(id, scheme, class, item)| {
+        let classification = Classification {
+            scheme,
+            class,
+            item,
+        };
+        (id, classification)
+    })))
+}
+
+async fn relations(
+    conn: &mut AsyncPgConnection,
+    work_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Relation>>, AppError> {
+    let rows: Vec<(Uuid, String, String, Option<Uuid>)> = relations::table
+        .filter(relations::work_id.eq_any(work_ids))
+        .order(relations::position)
+        .select((
+            relations::work_id,
+            relations::relationship,
+            relations::title,
+            relations::related_id,
+        ))
+        .load(conn)
+        .await?;
+    Ok(group(rows.into_iter().map(
+        |(id, relationship, title, work)| {
+            let relation = Relation {
+                relationship,
+                title,
+                work,
+            };
+            (id, relation)
+        },
+    )))
+}
+
+async fn provisions(
+    conn: &mut AsyncPgConnection,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Provision>>, AppError> {
+    let rows: Vec<(Uuid, String, String, String, String)> = provision_activities::table
+        .filter(provision_activities::instance_id.eq_any(ids))
+        .order(provision_activities::position)
+        .select((
+            provision_activities::instance_id,
+            provision_activities::kind,
+            provision_activities::place,
+            provision_activities::agent,
+            provision_activities::date,
+        ))
+        .load(conn)
+        .await?;
+    Ok(group(rows.into_iter().map(
+        |(id, kind, place, agent, date)| {
+            let provision = Provision {
+                kind,
+                place,
+                agent,
+                date,
+            };
+            (id, provision)
+        },
+    )))
+}
+
+async fn series_of(
+    conn: &mut AsyncPgConnection,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Series>>, AppError> {
+    let rows: Vec<(Uuid, String, String)> = instance_series::table
+        .inner_join(series::table)
+        .filter(instance_series::instance_id.eq_any(ids))
+        .order(instance_series::position)
+        .select((
+            instance_series::instance_id,
+            series::title,
+            instance_series::number,
+        ))
+        .load(conn)
+        .await?;
+    Ok(group(
+        rows.into_iter()
+            .map(|(id, title, number)| (id, Series { title, number })),
+    ))
+}
+
+async fn identifiers(
+    conn: &mut AsyncPgConnection,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<Identifier>>, AppError> {
+    let rows: Vec<(Uuid, String, String, String, bool)> = identifiers::table
+        .filter(identifiers::instance_id.eq_any(ids))
+        .order(identifiers::position)
+        .select((
+            identifiers::instance_id,
+            identifiers::scheme,
+            identifiers::value,
+            identifiers::qualifier,
+            identifiers::invalid,
+        ))
+        .load(conn)
+        .await?;
+    Ok(group(rows.into_iter().map(
+        |(id, scheme, value, qualifier, invalid)| {
+            let identifier = Identifier {
+                scheme,
+                value,
+                qualifier,
+                invalid,
+            };
+            (id, identifier)
+        },
+    )))
 }
 
 /// Keeps a record from elsewhere, replacing an older version of it.
@@ -368,13 +557,14 @@ pub async fn matching(
         let values: Vec<_> = record
             .identifiers
             .iter()
-            .filter(|identifier| identifier.scheme == scheme)
+            .filter(|identifier| identifier.scheme == scheme && !identifier.invalid)
             .map(|identifier| &identifier.value)
             .collect();
         found.extend(
             identifiers::table
                 .filter(identifiers::scheme.eq(scheme))
                 .filter(identifiers::value.eq_any(values))
+                .filter(identifiers::invalid.eq(false))
                 .select(identifiers::instance_id)
                 .load::<Uuid>(conn)
                 .await?,
@@ -464,15 +654,16 @@ async fn lock_work(conn: &mut AsyncPgConnection, id: Uuid) -> Result<(), AppErro
     Ok(())
 }
 
-async fn write_lists(
+/// Adds contributions after the others were deleted. Returns the ID of whom the work is listed under.
+async fn write_contributions(
     conn: &mut AsyncPgConnection,
     work_id: Uuid,
-    record: &Record,
-) -> Result<(), AppError> {
-    diesel::delete(contributions::table.filter(contributions::work_id.eq(work_id)))
-        .execute(conn)
-        .await?;
-    for (position, contributor) in (0..).zip(&record.contributors) {
+    instance_id: Option<Uuid>,
+    contributors: &[Contributor],
+) -> Result<Option<Uuid>, AppError> {
+    let main = record::primary(contributors).filter(|_| instance_id.is_none());
+    let mut main_id = None;
+    for (i, contributor) in contributors.iter().enumerate() {
         let agent_id: Uuid = diesel::insert_into(agents::table)
             .values((
                 agents::kind.eq(&contributor.kind),
@@ -493,29 +684,144 @@ async fn write_lists(
             ))
             .get_result(conn)
             .await?;
+        if main == Some(i) {
+            main_id = Some(agent_id);
+        }
         diesel::insert_into(contributions::table)
             .values((
                 contributions::work_id.eq(work_id),
+                contributions::instance_id.eq(instance_id),
                 contributions::agent_id.eq(agent_id),
                 contributions::role.eq(&contributor.role),
-                contributions::position.eq(position),
+                contributions::is_primary.eq(main == Some(i)),
+                contributions::position.eq(i32::try_from(i).map_err(anyhow::Error::new)?),
             ))
-            .on_conflict_do_nothing()
+            .on_conflict((
+                contributions::work_id,
+                contributions::instance_id,
+                contributions::agent_id,
+                contributions::role,
+            ))
+            .do_update()
+            // The same person under another name
+            .set(
+                contributions::is_primary
+                    .eq(sql("contributions.is_primary OR excluded.is_primary")),
+            )
             .execute(conn)
             .await?;
     }
+    Ok(main_id)
+}
 
+async fn write_work_lists(
+    conn: &mut AsyncPgConnection,
+    work_id: Uuid,
+    record: &Record,
+) -> Result<(), AppError> {
+    diesel::delete(
+        contributions::table
+            .filter(contributions::work_id.eq(work_id))
+            .filter(contributions::instance_id.is_null()),
+    )
+    .execute(conn)
+    .await?;
+    let main = write_contributions(conn, work_id, None, &record.contributors).await?;
+
+    let hub_id: Option<Uuid> = if record.hub.is_empty() {
+        None
+    } else {
+        let id = diesel::insert_into(hubs::table)
+            .values((hubs::title.eq(&record.hub), hubs::agent_id.eq(main)))
+            .on_conflict((hubs::title, hubs::agent_id))
+            .do_update()
+            // Changes nothing, but returns the ID.
+            .set(hubs::title.eq(&record.hub))
+            .returning(hubs::id)
+            .get_result(conn)
+            .await?;
+        Some(id)
+    };
+    diesel::update(works::table.find(work_id))
+        .set(works::hub_id.eq(hub_id))
+        .execute(conn)
+        .await?;
+
+    write_subjects(conn, work_id, record).await?;
+
+    diesel::delete(classifications::table.filter(classifications::work_id.eq(work_id)))
+        .execute(conn)
+        .await?;
+    let rows: Vec<_> = (0..)
+        .zip(&record.classifications)
+        .map(|(position, classification)| {
+            (
+                classifications::work_id.eq(work_id),
+                classifications::scheme.eq(&classification.scheme),
+                classifications::class.eq(&classification.class),
+                classifications::item.eq(&classification.item),
+                classifications::position.eq(position),
+            )
+        })
+        .collect();
+    diesel::insert_into(classifications::table)
+        .values(rows)
+        .execute(conn)
+        .await?;
+
+    diesel::delete(relations::table.filter(relations::work_id.eq(work_id)))
+        .execute(conn)
+        .await?;
+    for (position, relation) in (0..).zip(&record.relations) {
+        let title = match relation.work {
+            Some(id) if id == work_id => {
+                return Err(AppError::Validation(
+                    "A work can’t be related to itself.".to_owned(),
+                ));
+            }
+            // So that there is still a title if the other work is deleted.
+            Some(id) => works::table
+                .find(id)
+                .select(works::full_title)
+                .first(conn)
+                .await
+                .optional()?
+                .ok_or_else(|| {
+                    AppError::Validation(format!("There is no work with the ID {id}."))
+                })?,
+            None => relation.title.clone(),
+        };
+        diesel::insert_into(relations::table)
+            .values((
+                relations::work_id.eq(work_id),
+                relations::relationship.eq(&relation.relationship),
+                relations::title.eq(title),
+                relations::related_id.eq(relation.work),
+                relations::position.eq(position),
+            ))
+            .execute(conn)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn write_subjects(
+    conn: &mut AsyncPgConnection,
+    work_id: Uuid,
+    record: &Record,
+) -> Result<(), AppError> {
     diesel::delete(work_subjects::table.filter(work_subjects::work_id.eq(work_id)))
         .execute(conn)
         .await?;
     for (position, subject) in (0..).zip(&record.subjects) {
         let subject_id: Uuid = diesel::insert_into(subjects::table)
             .values((
+                subjects::kind.eq(&subject.kind),
                 subjects::scheme.eq(&subject.scheme),
                 subjects::term.eq(&subject.term),
                 subjects::uri.eq(&subject.uri),
             ))
-            .on_conflict((subjects::scheme, subjects::term))
+            .on_conflict((subjects::kind, subjects::scheme, subjects::term))
             .do_update()
             .set(subjects::uri.eq(sql("COALESCE(NULLIF(excluded.uri, ''), subjects.uri)")))
             .returning(subjects::id)
@@ -534,23 +840,92 @@ async fn write_lists(
     Ok(())
 }
 
-async fn write_identifiers(
+async fn write_instance_lists(
     conn: &mut AsyncPgConnection,
     instance_id: Uuid,
+    work_id: Uuid,
     record: &Record,
 ) -> Result<(), AppError> {
+    diesel::delete(contributions::table.filter(contributions::instance_id.eq(instance_id)))
+        .execute(conn)
+        .await?;
+    write_contributions(
+        conn,
+        work_id,
+        Some(instance_id),
+        &record.edition_contributors,
+    )
+    .await?;
+
+    diesel::delete(
+        provision_activities::table.filter(provision_activities::instance_id.eq(instance_id)),
+    )
+    .execute(conn)
+    .await?;
+    let publication = Provision {
+        kind: "publication".to_owned(),
+        place: record.place.clone(),
+        agent: record.publisher.clone(),
+        date: record.published.clone(),
+    };
+    let known = ![&record.place, &record.publisher, &record.published]
+        .iter()
+        .all(|text| text.is_empty());
+    let all = known.then_some(&publication).into_iter();
+    let rows: Vec<_> = (0..)
+        .zip(all.chain(&record.provisions))
+        .map(|(position, provision)| {
+            (
+                provision_activities::instance_id.eq(instance_id),
+                provision_activities::kind.eq(&provision.kind),
+                provision_activities::place.eq(&provision.place),
+                provision_activities::agent.eq(&provision.agent),
+                provision_activities::date.eq(&provision.date),
+                provision_activities::position.eq(position),
+            )
+        })
+        .collect();
+    diesel::insert_into(provision_activities::table)
+        .values(rows)
+        .execute(conn)
+        .await?;
+
+    diesel::delete(instance_series::table.filter(instance_series::instance_id.eq(instance_id)))
+        .execute(conn)
+        .await?;
+    for (position, one) in (0..).zip(&record.series) {
+        let series_id: Uuid = diesel::insert_into(series::table)
+            .values(series::title.eq(&one.title))
+            .on_conflict(series::title)
+            .do_update()
+            // Changes nothing, but returns the ID.
+            .set(series::title.eq(&one.title))
+            .returning(series::id)
+            .get_result(conn)
+            .await?;
+        diesel::insert_into(instance_series::table)
+            .values((
+                instance_series::instance_id.eq(instance_id),
+                instance_series::series_id.eq(series_id),
+                instance_series::number.eq(&one.number),
+                instance_series::position.eq(position),
+            ))
+            .execute(conn)
+            .await?;
+    }
+
     diesel::delete(identifiers::table.filter(identifiers::instance_id.eq(instance_id)))
         .execute(conn)
         .await?;
-    let rows: Vec<_> = record
-        .identifiers
-        .iter()
-        .zip(0..)
-        .map(|(identifier, position)| {
+    let rows: Vec<_> = (0..)
+        .zip(&record.identifiers)
+        .map(|(position, identifier)| {
             (
                 identifiers::instance_id.eq(instance_id),
                 identifiers::scheme.eq(&identifier.scheme),
                 identifiers::value.eq(&identifier.value),
+                identifiers::qualifier.eq(&identifier.qualifier),
+                identifiers::invalid.eq(identifier.invalid),
                 identifiers::position.eq(position),
             )
         })
@@ -567,7 +942,11 @@ pub(super) async fn index(conn: &mut AsyncPgConnection, work_id: Uuid) -> Result
     sql_query(
         "INSERT INTO work_search (work_id, document)
         SELECT id,
-            setweight(to_tsvector('simple', unaccent(title || ' ' || subtitle)), 'A')
+            setweight(to_tsvector('simple', unaccent(full_title || ' ' || subtitle || ' '
+                || array_to_string(variant_titles, ' ') || ' '
+                || coalesce((SELECT title FROM hubs WHERE id = hub_id), '') || ' '
+                || coalesce((SELECT string_agg(title || ' ' || subtitle, ' ')
+                    FROM instances WHERE work_id = works.id), ''))), 'A')
             || setweight(to_tsvector('simple', unaccent(coalesce((
                 SELECT string_agg(concat_ws(' ', name, NULLIF(display_name, name)), ' ')
                 FROM contributions
@@ -578,8 +957,13 @@ pub(super) async fn index(conn: &mut AsyncPgConnection, work_id: Uuid) -> Result
                 SELECT string_agg(term, ' ') FROM work_subjects
                 JOIN subjects ON subjects.id = subject_id WHERE work_id = works.id), ''))), 'C')
             || setweight(to_tsvector('simple', unaccent(coalesce((
-                SELECT string_agg(concat_ws(' ', publisher, series, published), ' ')
-                FROM instances WHERE work_id = works.id), ''))), 'C')
+                SELECT string_agg(concat_ws(' ', agent, date), ' ')
+                FROM provision_activities
+                JOIN instances ON instances.id = instance_id WHERE work_id = works.id), ''))), 'C')
+            || setweight(to_tsvector('simple', unaccent(coalesce((
+                SELECT string_agg(concat_ws(' ', series.title, number), ' ') FROM instance_series
+                JOIN series ON series.id = series_id
+                JOIN instances ON instances.id = instance_id WHERE work_id = works.id), ''))), 'C')
             || setweight(to_tsvector('simple', coalesce((
                 SELECT string_agg(value, ' ') FROM identifiers
                 JOIN instances ON instances.id = instance_id WHERE work_id = works.id), '')), 'C')
@@ -599,7 +983,10 @@ pub enum Filter {
     All,
     Search(String),
     Agent(Uuid),
+    /// Works about an agent
+    About(Uuid),
     Subject(Uuid),
+    Series(Uuid),
 }
 
 /// A line in a list of works.
@@ -655,6 +1042,21 @@ pub async fn list(
             String::new(),
             Some(*id),
         ),
+        Filter::About(id) => (
+            "$1 = '' AND id IN (SELECT work_id FROM work_subjects
+                JOIN subjects ON subjects.id = subject_id
+                JOIN agents ON agents.kind = subjects.kind
+                    AND agents.name = split_part(term, '--', 1)
+                WHERE agents.id = $2 OR agents.merged_into = $2)",
+            String::new(),
+            Some(*id),
+        ),
+        Filter::Series(id) => (
+            "$1 = '' AND id IN (SELECT work_id FROM instances
+                JOIN instance_series ON instance_id = instances.id WHERE series_id = $2)",
+            String::new(),
+            Some(*id),
+        ),
         Filter::Subject(id) => (
             "$1 = '' AND id IN (SELECT work_id FROM work_subjects WHERE subject_id = $2)",
             String::new(),
@@ -669,7 +1071,7 @@ pub async fn list(
     };
     let offset = page.max(1).saturating_sub(1).saturating_mul(PAGE_SIZE);
     let rows: Vec<Row> = sql_query(format!(
-        "SELECT id, title, subtitle, count(*) OVER () AS total,
+        "SELECT id, full_title AS title, subtitle, count(*) OVER () AS total,
             (SELECT cover_id FROM instances WHERE work_id = works.id AND cover_id IS NOT NULL
                 ORDER BY instances.created_at, instances.id LIMIT 1) AS cover
         FROM works
@@ -688,7 +1090,7 @@ pub async fn list(
         works: rows
             .into_iter()
             .map(|row| Summary {
-                contributors: contributors.remove(&row.id).unwrap_or_default(),
+                contributors: contributors.remove(&(row.id, None)).unwrap_or_default(),
                 id: row.id,
                 title: row.title,
                 subtitle: row.subtitle,

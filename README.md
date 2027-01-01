@@ -47,13 +47,36 @@ have loans. Signing out ends the session here, not at the provider.
 
 ## Catalogue
 
-The tables follow [BIBFRAME](https://www.loc.gov/bibframe/): a work has instances (editions), which have
-items (copies) or digital files. Other standards are used where they fit:
+The tables follow [BIBFRAME 3](https://www.loc.gov/bibframe/), but are ordinary tables in Postgres and not
+linked data:
+
+| BIBFRAME | Tables |
+| --- | --- |
+| Hub, which translations and other versions of a work share | `hubs` |
+| Work, with its titles, languages and content types | `works` |
+| Instance (edition), with its own title if it isn't the work's | `instances` |
+| Item (copy) | `items` |
+| Electronic locator | `digital_files` |
+| Contribution and agent, to a work or only to one edition | `contributions`, `agents` |
+| Subject and genre | `subjects`, `work_subjects` |
+| Classification | `classifications` |
+| Relation to another work, which doesn't have to be in the library | `relations` |
+| Provision activity, such as publication or distribution | `provision_activities` |
+| Series, with the edition's number in it | `series`, `instance_series` |
+| Identifier, with its qualifier and whether it is invalid | `identifiers` |
+| Admin metadata, such as where a record came from | `source_records`, and `sources` of works and instances |
+
+Works with the same original title and main contributor share a hub. A work's page lists
+the other versions, and related works in both directions. Notes, tables of contents and
+intended audiences aren't kept, and there is no export as BIBFRAME.
+
+Other standards are used where they fit:
 
 | What | Standard |
 | --- | --- |
 | Import and export | MARC 21, as MARCXML |
 | Roles, such as author | [MARC relators](https://www.loc.gov/marc/relators/) |
+| Content, such as text | [RDA content types](https://www.loc.gov/standards/valuelist/rdacontent.html) |
 | Carriers, such as volume | [RDA carrier types](https://www.loc.gov/standards/valuelist/rdacarrier.html) |
 | Languages | ISO 639-2 |
 | Subjects and classes | Any scheme, such as LCSH, with LCC and DDC |
@@ -99,7 +122,8 @@ Librarians can delete a work on its page, and an edition or a copy on the page w
 This can't be undone. Works and editions can only be deleted once they have no copies, and a copy
 only while it isn't on loan. Deleting a copy deletes its past loans too, so mark copies that the
 library once had as withdrawn instead. An edition's digital files stay in the bucket, and wait for
-review under "Files". People and subjects aren't deleted, but are no longer shown if no work has them.
+review under "Files". People, subjects and series aren't deleted, but are no longer shown if no work has
+them. Works that are related to a deleted one still have its title.
 
 ### Sources
 

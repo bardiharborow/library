@@ -21,7 +21,7 @@ use crate::{
     circulation,
     db::Deadline,
     extract::{Form, Path},
-    schema::{app_passwords, holds, instances, items, loans, works},
+    schema::{app_passwords, covers, holds, instances, items, loans, works},
 };
 
 pub fn router() -> Router<AppState> {
@@ -49,6 +49,7 @@ struct AccountPage {
 struct Loan {
     uuid: Uuid,
     work: Uuid,
+    cover: Option<Uuid>,
     title: String,
     due: Date,
     late: bool,
@@ -58,9 +59,13 @@ struct Loan {
 struct Hold {
     uuid: Uuid,
     work: Uuid,
+    cover: Option<Uuid>,
     title: String,
     pickup_by: Option<Date>,
 }
+
+/// A work, its edition's cover and its title
+type Book = (Uuid, Option<Uuid>, String);
 
 async fn page(
     conn: &mut AsyncPgConnection,
@@ -69,25 +74,38 @@ async fn page(
     new_password: String,
 ) -> Result<Response, AppError> {
     let today = circulation::today();
-    let on_loan: Vec<(Uuid, Uuid, String, Date, i32)> = loans::table
-        .inner_join(items::table.inner_join(instances::table.inner_join(works::table)))
+    let on_loan: Vec<(Uuid, Book, Date, i32)> = loans::table
+        .inner_join(
+            items::table.inner_join(
+                instances::table
+                    .inner_join(works::table)
+                    .left_join(covers::table),
+            ),
+        )
         .filter(loans::user_id.eq(user.id))
         .filter(loans::returned_on.is_null())
         .order((loans::due_on, loans::id))
         .select((
             loans::uuid,
-            works::uuid,
-            works::title,
+            (works::uuid, covers::uuid.nullable(), works::title),
             loans::due_on,
             loans::renewals,
         ))
         .load(conn)
         .await?;
-    let waiting: Vec<(Uuid, Uuid, String, Option<Date>)> = holds::table
-        .inner_join(instances::table.inner_join(works::table))
+    let waiting: Vec<(Uuid, Book, Option<Date>)> = holds::table
+        .inner_join(
+            instances::table
+                .inner_join(works::table)
+                .left_join(covers::table),
+        )
         .filter(holds::user_id.eq(user.id))
         .order(holds::id)
-        .select((holds::uuid, works::uuid, works::title, holds::pickup_by))
+        .select((
+            holds::uuid,
+            (works::uuid, covers::uuid.nullable(), works::title),
+            holds::pickup_by,
+        ))
         .load(conn)
         .await?;
     let passwords = app_passwords::table
@@ -100,9 +118,10 @@ async fn page(
         user: Some(user),
         loans: on_loan
             .into_iter()
-            .map(|(uuid, work, title, due, renewals)| Loan {
+            .map(|(uuid, (work, cover, title), due, renewals)| Loan {
                 uuid,
                 work,
+                cover,
                 title,
                 due,
                 late: due < today,
@@ -111,9 +130,10 @@ async fn page(
             .collect(),
         holds: waiting
             .into_iter()
-            .map(|(uuid, work, title, pickup_by)| Hold {
+            .map(|(uuid, (work, cover, title), pickup_by)| Hold {
                 uuid,
                 work,
+                cover,
                 title,
                 pickup_by,
             })

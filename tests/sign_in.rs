@@ -486,6 +486,8 @@ const PUBLIC_ROUTES: &[&str] = &[
     "/auth/callback",
     "/auth/login",
     "/auth/logout",
+    "/fonts/bricolage-grotesque.woff2",
+    "/fonts/figtree.woff2",
     "/healthz",
     "/icon.svg",
     "/readyz",

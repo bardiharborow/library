@@ -8,12 +8,14 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 
+use uuid::Uuid;
+
 use crate::{AppError, auth::User, error::ErrorMessage, security};
 
 /// Pages have no scripts at all, so the policy needs no nonces. Nothing can run even if text from
 /// another catalogue were shown as HTML.
 const POLICY: &str = "default-src 'none'; style-src 'self'; form-action 'self'; img-src 'self'; \
-                      base-uri 'none'; frame-ancestors 'none'";
+                      font-src 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 pub fn render(template: &impl Template) -> Result<Response, AppError> {
     render_with_policy(template, POLICY)
@@ -31,6 +33,34 @@ fn render_with_policy(template: &impl Template, policy: &str) -> Result<Response
         .map_err(|e| anyhow::Error::new(e).context("failed to render a page"))?;
     let policy = security::content_security_policy(policy)?;
     Ok(([(header::CONTENT_SECURITY_POLICY, policy)], Html(html)).into_response())
+}
+
+/// How to draw a cover for a book that has none, in `art.html`. A work always gets the same one.
+pub struct MadeCover {
+    /// Which colors to use, of the eight in `style.css`
+    pub paint: u8,
+    /// Which drawing to show, of eight
+    pub drawing: u8,
+    /// A class for the size of the title, so that it stays clear of the drawing
+    pub size: &'static str,
+}
+
+impl MadeCover {
+    pub fn new(work: &Uuid, title: &str) -> Self {
+        // These bytes are random in the UUIDs that Postgres makes.
+        let [paint, drawing, ..] = *work.as_bytes();
+        let longest = title.split_whitespace().map(|word| word.chars().count());
+        let size = match (longest.max().unwrap_or(0), title.chars().count()) {
+            (..=8, ..=22) => "large",
+            (..=12, ..=40) => "medium",
+            _ => "small",
+        };
+        Self {
+            paint: paint % 8,
+            drawing: drawing % 8,
+            size,
+        }
+    }
 }
 
 #[derive(Template)]
@@ -114,7 +144,21 @@ pub async fn icon() -> Response {
     asset("image/svg+xml", include_str!("../../templates/icon.svg"))
 }
 
-fn asset(content_type: &'static str, content: &'static str) -> Response {
+pub async fn heading_font() -> Response {
+    asset(
+        "font/woff2",
+        include_bytes!("../../templates/fonts/bricolage-grotesque.woff2").as_slice(),
+    )
+}
+
+pub async fn text_font() -> Response {
+    asset(
+        "font/woff2",
+        include_bytes!("../../templates/fonts/figtree.woff2").as_slice(),
+    )
+}
+
+fn asset(content_type: &'static str, content: impl IntoResponse) -> Response {
     let headers = [
         (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
         (
@@ -123,4 +167,32 @@ fn asset(content_type: &'static str, content: &'static str) -> Response {
         ),
     ];
     (headers, content).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn made_covers_depend_on_the_work_and_fit_its_title() {
+        let mut bytes = [0; 16];
+        bytes[0] = 13;
+        bytes[1] = 22;
+        let work = Uuid::from_bytes(bytes);
+        let cover = MadeCover::new(&work, "Emma");
+        assert_eq!((cover.paint, cover.drawing), (5, 6));
+        for (title, size) in [
+            ("", "large"),
+            ("Jane Eyre", "large"),
+            ("Persuasion", "medium"),
+            ("One Hundred Years of Solitude", "medium"),
+            ("Incomprehensibilities", "small"),
+            (
+                "The Life and Strange Surprizing Adventures of Robinson Crusoe",
+                "small",
+            ),
+        ] {
+            assert_eq!(MadeCover::new(&work, title).size, size, "{title}");
+        }
+    }
 }

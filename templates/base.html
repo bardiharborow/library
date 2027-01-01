@@ -7,24 +7,29 @@
 {% block head %}{% endblock %}
 <title>{% block title %}{% endblock %} – Library</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/figtree.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header>
-  <a class="home" href="/">Library</a>
   {% if let Some(user) = user %}
   <nav aria-label="Main">
+    <a class="home" href="/"><img src="/icon.svg" alt="" width="32" height="32">Library</a>
     <ul>
+      <li><a href="/" {% block at_books %}{% endblock %}>Books</a></li>
       {% if user.librarian %}
-      <li><a href="/desk">Desk</a></li>
-      <li><a href="/lookup">Add</a></li>
-      <li><a href="/files">Files</a></li>
+      <li><a href="/desk" {% block at_desk %}{% endblock %}>Desk</a></li>
+      <li><a href="/files" {% block at_files %}{% endblock %}>Files</a></li>
       {% endif %}
-      <li><a href="/account">{{ user.name }}</a></li>
+      <li><a href="/account" {% block at_account %}{% endblock %}>{{ user.name }}</a></li>
     </ul>
   </nav>
   <form method="post" action="/auth/logout"><button class="quiet">Sign out</button></form>
+  {% if user.librarian %}<a class="button" href="/lookup">Add a book</a>{% endif %}
+  {% else %}
+  <a class="home" href="/"><img src="/icon.svg" alt="" width="32" height="32">Library</a>
   {% endif %}
 </header>
 <main id="main">

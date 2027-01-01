@@ -1,17 +1,21 @@
 {% extends "base.html" %}
+{% import "art.html" as a %}
 {% block title %}Your account{% endblock %}
+{% block at_account %}aria-current="page"{% endblock %}
 {% block main %}
 <h1>Your account</h1>
 <h2>Loans</h2>
 {% if loans.is_empty() %}<p>You have nothing on loan.</p>{% else %}
-<ul class="works">{% for l in loans %}
-<li><a href="/works/{{ l.work }}">{{ l.title }}</a> <span>Due {{ l.due }}{% if l.late %} <strong>late</strong>{% endif %}</span>
-{% if l.renewable %}<form method="post" action="/loans/{{ l.uuid }}/renew"><button aria-label="Renew {{ l.title }}">Renew</button></form>{% endif %}</li>
+<ul class="shelf">{% for l in loans %}
+<li>{% call a::art(l.cover, l.work, l.title, "", false, false) %}{% endcall %}
+<a href="/works/{{ l.work }}">{{ l.title }}</a> <p>Due {{ l.due }}{% if l.late %} <strong class="late">late</strong>{% endif %}</p>
+{% if l.renewable %}<form method="post" action="/loans/{{ l.uuid }}/renew"><button class="quiet" aria-label="Renew {{ l.title }}">Renew</button></form>{% endif %}</li>
 {% endfor %}</ul>{% endif %}
 <h2>Holds</h2>
 {% if holds.is_empty() %}<p>You have no holds.</p>{% else %}
-<ul class="works">{% for h in holds %}
-<li><a href="/works/{{ h.work }}">{{ h.title }}</a> <span>{% if let Some(date) = h.pickup_by %}Ready. Pick it up by {{ date }}.{% else %}Waiting for a copy.{% endif %}</span>
+<ul class="shelf">{% for h in holds %}
+<li>{% call a::art(h.cover, h.work, h.title, "", false, false) %}{% endcall %}
+<a href="/works/{{ h.work }}">{{ h.title }}</a> <p>{% if let Some(date) = h.pickup_by %}Ready. Pick it up by {{ date }}.{% else %}Waiting for a copy.{% endif %}</p>
 <form method="post" action="/holds/{{ h.uuid }}/cancel"><button class="quiet" aria-label="Cancel the hold on {{ h.title }}">Cancel</button></form></li>
 {% endfor %}</ul>{% endif %}
 <h2>E-reader apps</h2>

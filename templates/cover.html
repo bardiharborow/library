@@ -3,7 +3,7 @@
 {% block main %}
 <h1>Cover</h1>
 <p>For {{ title }}, edition number {{ number }}.</p>
-{% if let Some(uuid) = cover %}<img class="cover" src="/covers/{{ uuid }}" alt="Current cover">{% endif %}
+{% if let Some(uuid) = cover %}<div class="art"><img src="/covers/{{ uuid }}" alt="Current cover"></div>{% endif %}
 <form method="post" action="/instances/{{ instance }}/cover" enctype="multipart/form-data">
   <div class="field"><label for="file">Picture, up to 10 MB</label><input type="file" id="file" name="file" accept="image/jpeg,image/png,image/gif,image/webp" aria-describedby="file-hint" required><p class="hint" id="file-hint">JPEG, PNG, GIF or WebP. Large pictures are made smaller.</p></div>
   <button>{% if cover.is_some() %}Replace{% else %}Upload{% endif %}</button>

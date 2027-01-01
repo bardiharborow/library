@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "rows.html" as t %}
 {% block title %}Desk{% endblock %}
+{% block at_desk %}aria-current="page"{% endblock %}
 {% block main %}
 <h1>Desk</h1>
 {% if !notice.is_empty() %}<p class="notice" role="status">{{ notice }}</p>{% endif %}

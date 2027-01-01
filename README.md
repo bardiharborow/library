@@ -75,6 +75,9 @@ pixels, usually well under 200 kB. Covers from Open Library are downloaded in th
 
 EPUBs that were found before the app had covers are read again at the next scan.
 
+Books without a cover are shown with one that is drawn from their title. It isn't kept, and e-reader
+apps don't get it.
+
 ### Deleting
 
 Librarians can delete a work on its page, and an edition or a copy on the page where it is edited.

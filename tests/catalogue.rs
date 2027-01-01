@@ -546,6 +546,7 @@ async fn pages_run_no_scripts() {
         let policy = page.headers["content-security-policy"].to_str().unwrap();
         assert!(policy.starts_with("default-src 'none'; style-src 'self'; form-action 'self'"));
         assert!(policy.contains("img-src 'self'"));
+        assert!(policy.contains("font-src 'self'"));
         page.assert_contains("<link rel=\"icon\" href=\"/icon.svg\"");
         assert!(!page.body.contains("<script"), "{path}");
         assert_eq!(page.headers[header::CACHE_CONTROL], "no-store");
@@ -559,6 +560,14 @@ async fn pages_run_no_scripts() {
         page.headers[header::CONTENT_TYPE],
         "text/css; charset=utf-8"
     );
+    // Only the fonts that the style sheet names.
+    let fonts: Vec<&str> = page.body.split("url(\"").skip(1).collect();
+    assert_eq!(fonts.len(), 2);
+    for font in fonts {
+        let font = client.get(font.split('"').next().unwrap()).await;
+        assert_eq!(font.headers[header::CONTENT_TYPE], "font/woff2");
+        assert!(font.body.starts_with("wOF2"));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -688,8 +697,15 @@ async fn librarians_upload_and_remove_covers() {
     assert_eq!(page.status, StatusCode::UNPROCESSABLE_ENTITY);
     let page = upload_cover(&member, second, &picture(4, 6)).await;
     assert_eq!(page.status, StatusCode::FORBIDDEN);
+    // Until there is one, a cover is made up from the title.
+    for path in ["/", &work] {
+        let page = member.get(path).await;
+        page.assert_contains("<span>Emma</span>");
+        assert!(covers(&page).is_empty());
+    }
     let page = upload_cover(&client, second, &picture(4, 6)).await;
     assert_eq!(page.location(), work);
+    assert!(!member.get("/").await.body.contains("<span>Emma</span>"));
 
     // Lists show the first cover that any edition has.
     let old = covers(&member.get("/").await);
@@ -702,6 +718,25 @@ async fn librarians_upload_and_remove_covers() {
         "private, max-age=31536000, immutable"
     );
     assert!(page.body.contains("JFIF"));
+
+    // Loans and holds show the cover of their own edition.
+    let copy = [
+        ("barcode", "42"),
+        ("call_number", ""),
+        ("location", ""),
+        ("status", "available"),
+    ];
+    client
+        .post(&format!("/instances/{second}/items"), &copy)
+        .await;
+    client.post(&format!("/instances/{second}/hold"), &[]).await;
+    assert_eq!(covers(&client.get("/account").await), old);
+    let borrower = client.id.to_string();
+    let loan = [("member", borrower.as_str()), ("barcode", "42")];
+    client.post("/desk/lend", &loan).await;
+    let page = client.get("/account").await;
+    page.assert_contains("Due ");
+    assert_eq!(covers(&page), old);
 
     // The largest that is allowed. The rest of the form doesn't count.
     let mut large = picture(4, 6);

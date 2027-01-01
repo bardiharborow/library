@@ -1,33 +1,39 @@
 {% extends "base.html" %}
+{% import "art.html" as a %}
 {% block title %}{{ heading }}{% endblock %}
+{% block at_books %}aria-current="true"{% endblock %}
 {% block main %}
-<search>
-  <form action="/" class="inline">
-    <label for="q">Search the library</label>
-    <input type="search" id="q" name="q" value="{{ query }}" enterkeyhint="search" autocomplete="off">
-    <button>Search</button>
-  </form>
-</search>
-<h1>{{ heading }}</h1>
-{% if !uri.is_empty() %}<p><a href="{{ uri }}" rel="noreferrer">Authority record</a></p>{% endif %}
+<div class="top">
+  <div>
+    <h1>{{ heading }}</h1>
+    {% if !page.works.is_empty() %}<p>{{ page.total }} {% if page.total == 1 %}work{% else %}works{% endif %}{% if number > 1 %}, page {{ number }}{% endif %}</p>{% endif %}
+    {% if !uri.is_empty() %}<p><a href="{{ uri }}" rel="noreferrer">Authority record</a></p>{% endif %}
+  </div>
+  <search>
+    <form action="/" class="inline">
+      <label for="q">Search the library</label>
+      <input type="search" id="q" name="q" value="{{ query }}" enterkeyhint="search" autocomplete="off">
+      <button>Search</button>
+    </form>
+  </search>
+</div>
 {% if page.works.is_empty() %}
 <p>{% if query.is_empty() %}There is nothing here yet.{% else %}Nothing matches. Try fewer or different words.{% endif %}</p>
 {% else %}
-<p>{{ page.total }} {% if page.total == 1 %}work{% else %}works{% endif %}{% if number > 1 %}, page {{ number }}{% endif %}</p>
-<ul class="works with-covers">
+<ul class="shelf">
   {% for work in page.works %}
   <li>
-    {% if let Some(uuid) = work.cover %}<img src="/covers/{{ uuid }}" alt="" {% if loop.index > 8 %}loading="lazy"{% endif %}>{% endif %}
-    <div><a href="/works/{{ work.uuid }}">{{ work.title }}{% if !work.subtitle.is_empty() %}: {{ work.subtitle }}{% endif %}</a>
-    {% if !work.contributors.is_empty() %}<span>{% for c in work.contributors %}{% if !loop.first %}; {% endif %}{{ c.name }}{% if c.role != "aut" %} ({{ c.role_label() }}){% endif %}{% endfor %}</span>{% endif %}</div>
+    {% call a::art(work.cover, work.uuid, work.title, "", loop.index > 12, false) %}{% endcall %}
+    <a href="/works/{{ work.uuid }}">{{ work.title }}{% if !work.subtitle.is_empty() %}<span class="subtitle">: {{ work.subtitle }}</span>{% endif %}</a>
+    {% if !work.contributors.is_empty() %}<p>{% for c in work.contributors %}{% if !loop.first %}; {% endif %}{{ c.name }}{% if c.role != "aut" %} ({{ c.role_label() }}){% endif %}{% endfor %}</p>{% endif %}
   </li>
   {% endfor %}
 </ul>
 {% endif %}
 {% if previous.is_some() || next.is_some() %}
 <nav aria-label="Pages" class="pages">
-  {% if let Some(link) = previous %}<a href="{{ link }}" rel="prev">Previous page</a>{% endif %}
-  {% if let Some(link) = next %}<a href="{{ link }}" rel="next">Next page</a>{% endif %}
+  {% if let Some(link) = previous %}<a class="button quiet" href="{{ link }}" rel="prev">Previous page</a>{% endif %}
+  {% if let Some(link) = next %}<a class="button quiet" href="{{ link }}" rel="next">Next page</a>{% endif %}
 </nav>
 {% endif %}
 {% endblock %}

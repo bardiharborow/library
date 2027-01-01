@@ -602,7 +602,8 @@ pub struct Page {
     pub total: i64,
 }
 
-pub const PAGE_SIZE: i64 = 25;
+/// Fills whole rows of two, three, four or six covers.
+pub const PAGE_SIZE: i64 = 24;
 
 /// Lists works, best match or newest first. The first page is 1.
 pub async fn list(

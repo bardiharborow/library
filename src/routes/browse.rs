@@ -168,6 +168,8 @@ struct WorkPage {
     contributors: Vec<Link>,
     subjects: Vec<Link>,
     language_tag: String,
+    /// From the first edition that has one, as in lists
+    cover: Option<Uuid>,
     editions: Vec<Edition>,
 }
 
@@ -226,6 +228,7 @@ async fn work(
     let stored = store::load_many(conn, &ids).await?;
     let first = stored.first().ok_or(AppError::NotFound)?;
     let (id, record) = (first.work_id, first.record.clone());
+    let cover = stored.iter().find_map(|stored| stored.cover);
     let mut copies = copies(conn, &ids, &user).await?;
     let mut files = digital(conn, &ids).await?;
     let holds: Vec<i64> = holds::table
@@ -272,6 +275,7 @@ async fn work(
         subjects: subject_links(conn, id).await?,
         language_tag: language::to_tag(&record.language).to_owned(),
         record,
+        cover,
         editions,
     })
 }

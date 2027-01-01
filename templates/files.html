@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Files{% endblock %}
+{% block at_files %}aria-current="page"{% endblock %}
 {% block main %}
 <h1>Files without a match</h1>
 {% if !enabled %}<p>No bucket is set up. Set <code>S3_BUCKET</code> to add digital files.</p>{% else %}

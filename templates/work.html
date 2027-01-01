@@ -1,9 +1,13 @@
 {% extends "base.html" %}
+{% import "art.html" as a %}
 {% block title %}{{ record.title }}{% endblock %}
 {% block main %}
-<h1 {% if !language_tag.is_empty() %}lang="{{ language_tag }}"{% endif %}>{{ record.title }}{% if !record.subtitle.is_empty() %}: {{ record.subtitle }}{% endif %}</h1>
+<div class="work">
+{% call a::art(cover, uuid, record.title, "Cover", false, true) %}{% endcall %}
+<div>
+<h1 {% if !language_tag.is_empty() %}lang="{{ language_tag }}"{% endif %}>{{ record.title }}{% if !record.subtitle.is_empty() %}<span class="subtitle">: {{ record.subtitle }}</span>{% endif %}</h1>
 {% if !contributors.is_empty() %}
-<p>{% for c in contributors %}{% if !loop.first %}; {% endif %}<a href="/agents/{{ c.uuid }}">{{ c.name }}</a>{% if c.note != "author" %} ({{ c.note }}){% endif %}{% endfor %}</p>
+<p class="by">{% for c in contributors %}{% if !loop.first %}; {% endif %}<a href="/agents/{{ c.uuid }}">{{ c.name }}</a>{% if c.note != "author" %} ({{ c.note }}){% endif %}{% endfor %}</p>
 {% endif %}
 {% for line in record.summary.lines() %}<p>{{ line }}</p>{% endfor %}
 <dl>
@@ -12,13 +16,16 @@
   {% if !record.ddc.is_empty() %}<dt>Dewey class</dt><dd>{{ record.ddc }}</dd>{% endif %}
   {% if !subjects.is_empty() %}<dt>Subjects</dt><dd><ul class="tags">{% for s in subjects %}<li><a href="/subjects/{{ s.uuid }}">{{ s.name }}</a></li>{% endfor %}</ul></dd>{% endif %}
 </dl>
+</div>
+</div>
 <h2>Editions</h2>
 {% for edition in editions %}
 {% let r = edition.stored.record %}
 {% let id = edition.stored.instance_id %}
 <article aria-labelledby="edition-{{ id }}">
   <h3 id="edition-{{ id }}">{% if r.publisher.is_empty() && r.published.is_empty() %}Edition {{ id }}{% else %}{{ r.publisher }}{% if !r.publisher.is_empty() && !r.published.is_empty() %}, {% endif %}{{ r.published }}{% endif %}</h3>
-  {% if let Some(uuid) = edition.stored.cover %}<img class="cover" src="/covers/{{ uuid }}" alt="Cover" {% if !loop.first %}loading="lazy"{% endif %}>{% endif %}
+  {# The first one is already at the top. #}
+  {% if edition.stored.cover.is_some() && edition.stored.cover != cover %}{% call a::art(edition.stored.cover, uuid, record.title, "Cover", true, false) %}{% endcall %}{% endif %}
   <dl>
     <dt>Number</dt><dd>{{ id }}</dd>
     {% if !r.carrier.is_empty() %}<dt>Type</dt><dd>{{ edition.carrier() }}</dd>{% endif %}

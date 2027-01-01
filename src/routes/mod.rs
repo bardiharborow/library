@@ -79,6 +79,11 @@ pub fn router(state: AppState) -> Router {
         .merge(session::router())
         .route("/style.css", axum::routing::get(pages::style))
         .route("/icon.svg", axum::routing::get(pages::icon))
+        .route(
+            "/fonts/bricolage-grotesque.woff2",
+            axum::routing::get(pages::heading_font),
+        )
+        .route("/fonts/figtree.woff2", axum::routing::get(pages::text_font))
         .merge(members)
         .merge(librarians)
         .merge(apps)

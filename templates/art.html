@@ -1,0 +1,26 @@
+{# A cover, or one made up from the title for books that have none. The frame always has the same
+   size, so that nothing moves when a picture loads. Colors are in style.css, because the policy
+   in src/routes/pages.rs allows no inline styles. #}
+{% macro art(cover, uuid, title, alt, lazy, main) %}
+<div class="art">
+{%- if let Some(cover) = cover -%}
+<img src="/covers/{{ cover }}" alt="{{ alt }}" {% if lazy %}loading="lazy"{% endif %} {% if main %}fetchpriority="high"{% endif %}>
+{%- else -%}
+{%- let made = crate::routes::pages::MadeCover::new(uuid, title) -%}
+<div class="made paint-{{ made.paint }} {{ made.size }}" aria-hidden="true">
+<svg viewBox="0 0 200 300" preserveAspectRatio="xMidYMax slice">
+{%- match made.drawing -%}
+{%- when 0 -%}<circle class="a" cx="128" cy="188" r="44"/><path class="b" d="M0 236c50-40 110-34 200 8v56H0z"/><path class="c" d="M0 274c70-32 130-18 200-4v30H0z"/>
+{%- when 1 -%}<circle class="a" cx="100" cy="212" r="78"/><circle class="ground" cx="100" cy="212" r="60"/><circle class="b" cx="100" cy="212" r="43"/><circle class="ground" cx="100" cy="212" r="27"/><circle class="c" cx="100" cy="212" r="13"/>
+{%- when 2 -%}<circle class="a" cx="100" cy="146" r="14"/><circle class="b" cx="100" cy="300" r="122"/><circle class="ground" cx="100" cy="300" r="104"/><circle class="c" cx="100" cy="300" r="86"/><circle class="ground" cx="100" cy="300" r="68"/><circle class="b" cx="100" cy="300" r="50"/><circle class="ground" cx="100" cy="300" r="32"/>
+{%- when 3 -%}<circle class="a" cx="68" cy="212" r="54"/><circle class="b" cx="132" cy="212" r="54"/><path class="c" d="M100 168.500a54 54 0 0 1 0 87 54 54 0 0 1 0-87z"/>
+{%- when 4 -%}<circle class="a" cx="146" cy="164" r="28"/><path class="b" d="M-20 300 70 150l90 150z"/><path class="c" d="M70 300l78-106 78 106z"/>
+{%- when 5 -%}<path class="a" d="M104 138v88h62zM94 158v68H50z"/><path class="c" d="M40 234h130l-22 30H62z"/><path class="b" d="M0 256q12.500-10 25 0t25 0 25 0 25 0 25 0 25 0 25 0 25 0v44H0z"/>
+{%- when 6 -%}<path class="b" d="M10 264l38-118 38 118z"/><path class="a" d="M70 264l30-84 30 84z"/><path class="b" d="M118 264l34-104 34 104z"/><path class="c" d="M0 262h200v38H0z"/>
+{%- else -%}<path class="a" d="M22 150h34v132H22z"/><path class="b" d="M60 172h26v110H60z"/><path class="c" d="M90 142h40v140H90z"/><path class="a" d="M137 176l24-8 36 108-24 8z"/><path class="b" d="M0 282h200v18H0z"/>
+{%- endmatch -%}
+</svg>
+<span>{{ title }}</span></div>
+{%- endif -%}
+</div>
+{% endmacro %}

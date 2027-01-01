@@ -8,6 +8,7 @@ A self-hosted library catalogue for physical and digital books, built with
   themselves. You choose what to keep, field by field.
 - Physical copies can be lent, returned, renewed and put on hold.
 - Digital files stay in an S3 bucket. Uploads and downloads go straight to it, not through the app.
+- Covers come from e-books, Open Library or your own pictures.
 - E-reader apps can browse and download through OPDS 2.0.
 
 ## Start
@@ -61,6 +62,20 @@ Lookups ask the Library of Congress ([SRU](https://www.loc.gov/standards/sru/)) 
 spaced out across all instances of the app to respect each service's limits. The catalogue remembers where each value
 came from, and lookups never replace what you typed unless you choose so. Imports skip records that
 are already in the catalogue.
+
+### Covers
+
+Each edition can have a cover. It comes from the EPUB that is added to it, from Open Library if you
+choose so in a lookup, or from a picture that a librarian uploads on the work's page. A scan never
+replaces a cover from elsewhere, only one from an earlier version of the same file.
+
+Covers are kept in Postgres, so they need no bucket. They are turned into JPEGs of at most 600 × 900
+pixels, usually well under 200 kB. Covers from Open Library are downloaded in the background, from
+`covers.openlibrary.org` and `archive.org`, and appear a few seconds later.
+
+EPUBs that were found before the app had covers are read again at the next scan.
+
+### Sources
 
 To add a source, implement `MetadataSource` in `src/sources.rs`, and list it in `src/state.rs`.
 

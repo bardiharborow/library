@@ -31,6 +31,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    covers (id) {
+        id -> Int8,
+        uuid -> Uuid,
+        jpeg -> Bytea,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     digital_files (id) {
         id -> Int8,
         instance_id -> Nullable<Int8>,
@@ -43,6 +52,7 @@ diesel::table! {
         present -> Bool,
         created_at -> Timestamptz,
         uuid -> Uuid,
+        cover_id -> Nullable<Int8>,
     }
 }
 
@@ -83,6 +93,7 @@ diesel::table! {
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
         uuid -> Uuid,
+        cover_id -> Nullable<Int8>,
     }
 }
 
@@ -211,11 +222,13 @@ diesel::table! {
 diesel::joinable!(app_passwords -> users (user_id));
 diesel::joinable!(contributions -> agents (agent_id));
 diesel::joinable!(contributions -> works (work_id));
+diesel::joinable!(digital_files -> covers (cover_id));
 diesel::joinable!(digital_files -> instances (instance_id));
 diesel::joinable!(holds -> instances (instance_id));
 diesel::joinable!(holds -> items (item_id));
 diesel::joinable!(holds -> users (user_id));
 diesel::joinable!(identifiers -> instances (instance_id));
+diesel::joinable!(instances -> covers (cover_id));
 diesel::joinable!(instances -> works (work_id));
 diesel::joinable!(items -> instances (instance_id));
 diesel::joinable!(loans -> items (item_id));
@@ -229,6 +242,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     agents,
     app_passwords,
     contributions,
+    covers,
     digital_files,
     holds,
     identifiers,

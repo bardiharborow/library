@@ -139,11 +139,11 @@ pub struct Client {
 }
 
 impl Client {
-    pub async fn send(&self, request: axum::http::request::Builder, body: String) -> Page {
+    pub async fn send(&self, request: axum::http::request::Builder, body: impl Into<Body>) -> Page {
         let request = request
             .header(header::COOKIE, &self.cookie)
             .header(header::ACCEPT, "text/html,*/*")
-            .body(Body::from(body))
+            .body(body.into())
             .unwrap();
         Page::read(send(&self.app, request).await).await
     }
@@ -178,7 +178,8 @@ impl Page {
         Self {
             status,
             headers,
-            body: String::from_utf8(bytes.to_vec()).unwrap(),
+            // Pictures aren't text.
+            body: String::from_utf8_lossy(&bytes).into_owned(),
         }
     }
 
@@ -192,6 +193,23 @@ impl Page {
     pub fn assert_contains(&self, text: &str) {
         assert!(self.body.contains(text), "{text:?} is not in {}", self.body);
     }
+}
+
+/// A PNG with a single color.
+pub fn picture(width: u32, height: u32) -> Vec<u8> {
+    let mut file = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(width, height)
+        .write_to(&mut file, image::ImageFormat::Png)
+        .unwrap();
+    file.into_inner()
+}
+
+/// The addresses of the covers on a page.
+pub fn covers(page: &Page) -> Vec<String> {
+    let parts = page.body.split("src=\"/covers/").skip(1);
+    parts
+        .map(|rest| format!("/covers/{}", rest.split('"').next().unwrap()))
+        .collect()
 }
 
 /// The UUID at the end of a path, such as a work's.

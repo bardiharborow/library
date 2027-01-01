@@ -25,8 +25,10 @@ diesel_migrations = "2.4"
 dotenvy = "0.15"
 futures-util = "0.3.34"
 hmac = "0.13"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
 openidconnect = { version = "4.1.1", default-features = false }
+percent-encoding = "2.3.2"
 quick-xml = "0.43.0"
 rand = "0.10.5"
 reqwest = { version = "0.13.6", default-features = false, features = ["rustls", "http2", "charset", "json", "query"] }

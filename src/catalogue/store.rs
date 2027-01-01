@@ -13,8 +13,8 @@ use super::{Candidate, Contributor, Field, Identifier, Record, Subject, record};
 use crate::{
     AppError,
     schema::{
-        agents, contributions, identifiers, instances, source_records, subjects, work_subjects,
-        works,
+        agents, contributions, covers, identifiers, instances, source_records, subjects,
+        work_subjects, works,
     },
 };
 
@@ -32,6 +32,8 @@ pub struct Stored {
     /// For links
     pub instance_uuid: Uuid,
     pub work_uuid: Uuid,
+    /// The UUID of its picture
+    pub cover: Option<Uuid>,
     pub record: Record,
     pub sources: Sources,
 }
@@ -204,18 +206,20 @@ pub async fn load(
 
 /// Loads instances in the order given, leaving out any that don't exist.
 pub async fn load_many(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<Vec<Stored>, AppError> {
-    let rows: Vec<(InstanceRow, Uuid, WorkRow, Uuid)> = instances::table
+    let rows: Vec<(InstanceRow, Uuid, WorkRow, Uuid, Option<Uuid>)> = instances::table
         .inner_join(works::table)
+        .left_join(covers::table)
         .filter(instances::id.eq_any(ids))
         .select((
             InstanceRow::as_select(),
             instances::uuid,
             WorkRow::as_select(),
             works::uuid,
+            covers::uuid.nullable(),
         ))
         .load(conn)
         .await?;
-    let work_ids: Vec<i64> = rows.iter().map(|(_, _, work, _)| work.id).collect();
+    let work_ids: Vec<i64> = rows.iter().map(|(_, _, work, ..)| work.id).collect();
     let contributors = contributors(conn, &work_ids).await?;
     let mut subjects: HashMap<i64, Vec<Subject>> = HashMap::new();
     for (work_id, scheme, term, uri) in work_subjects::table
@@ -256,7 +260,7 @@ pub async fn load_many(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<Vec<
 
     let mut stored: Vec<Stored> = rows
         .into_iter()
-        .map(|(instance, instance_uuid, work, work_uuid)| {
+        .map(|(instance, instance_uuid, work, work_uuid, cover)| {
             let mut sources = Sources::new();
             for value in [work.sources, instance.sources] {
                 sources.extend(serde_json::from_value::<Sources>(value).unwrap_or_default());
@@ -266,6 +270,7 @@ pub async fn load_many(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<Vec<
                 work_id: work.id,
                 instance_uuid,
                 work_uuid,
+                cover,
                 sources,
                 record: Record {
                     title: work.title,
@@ -554,6 +559,8 @@ pub struct Summary {
     pub title: String,
     pub subtitle: String,
     pub contributors: Vec<Contributor>,
+    /// From the first edition that has one
+    pub cover: Option<Uuid>,
 }
 
 pub struct Page {
@@ -581,6 +588,8 @@ pub async fn list(
         subtitle: String,
         #[diesel(sql_type = sql_types::BigInt)]
         total: i64,
+        #[diesel(sql_type = sql_types::Nullable<sql_types::Uuid>)]
+        cover: Option<Uuid>,
     }
 
     // $1 is text and $2 an ID, whichever the filter needs.
@@ -611,7 +620,10 @@ pub async fn list(
     };
     let offset = page.max(1).saturating_sub(1).saturating_mul(PAGE_SIZE);
     let rows: Vec<Row> = sql_query(format!(
-        "SELECT id, uuid, title, subtitle, count(*) OVER () AS total FROM works
+        "SELECT id, uuid, title, subtitle, count(*) OVER () AS total,
+            (SELECT covers.uuid FROM instances JOIN covers ON covers.id = cover_id
+                WHERE work_id = works.id ORDER BY instances.id LIMIT 1) AS cover
+        FROM works
         WHERE {condition} ORDER BY {order} LIMIT {PAGE_SIZE} OFFSET $3"
     ))
     .bind::<sql_types::Text, _>(text)
@@ -631,6 +643,7 @@ pub async fn list(
                 uuid: row.uuid,
                 title: row.title,
                 subtitle: row.subtitle,
+                cover: row.cover,
             })
             .collect(),
     })

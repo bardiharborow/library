@@ -26,6 +26,8 @@ exclude_re = [
     'replace < with <= in Deadline::',
     # Run forever. The tests call what they repeat.
     'src/jobs\.rs.* (work|keep_house|keep_lease)\b',
+    # Make no difference, because pictures of exactly the largest size, and square ones, come out the same.
+    'src/covers\.rs.* replace > with >= in convert_now',
     # Only logs a warning, which isn't reported.
     'delete match arm Self::BodyTimeout in .*into_response',
 ]

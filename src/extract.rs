@@ -3,7 +3,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::{
+    body::Bytes,
+    extract::{FromRequest, FromRequestParts, Request},
+};
 use serde::de::DeserializeOwned;
 
 use crate::AppError;
@@ -28,9 +31,9 @@ where
     }
 }
 
-/// The first file in a `multipart/form-data` body, as UTF-8 text.
+/// The first file in a `multipart/form-data` body.
 #[derive(Debug)]
-pub struct Upload(pub String);
+pub struct Upload(pub Bytes);
 
 impl<S: Send + Sync> FromRequest<S> for Upload {
     type Rejection = AppError;
@@ -44,9 +47,7 @@ impl<S: Send + Sync> FromRequest<S> for Upload {
             None => return Err(AppError::Validation("Choose a file.".to_owned())),
         };
         reading.set(false);
-        let text = String::from_utf8(field.into())
-            .map_err(|_error| AppError::Validation("The file isn't UTF-8 text.".to_owned()))?;
-        Ok(Self(text))
+        Ok(Self(field))
     }
 }
 

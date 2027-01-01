@@ -396,6 +396,7 @@ const MEMBER_ROUTES: &[(&str, &str)] = &[
     ("GET", "/agents/00000000-0000-0000-0000-000000000000"),
     ("GET", "/subjects/00000000-0000-0000-0000-000000000000"),
     ("GET", "/works/00000000-0000-0000-0000-000000000000"),
+    ("GET", "/covers/00000000-0000-0000-0000-000000000000"),
     (
         "GET",
         "/instances/00000000-0000-0000-0000-000000000000/marcxml",
@@ -418,6 +419,18 @@ const LIBRARIAN_ROUTES: &[(&str, &str)] = &[
     ("GET", "/desk"),
     ("POST", "/desk/lend"),
     ("POST", "/desk/return"),
+    (
+        "GET",
+        "/instances/00000000-0000-0000-0000-000000000000/cover",
+    ),
+    (
+        "POST",
+        "/instances/00000000-0000-0000-0000-000000000000/cover",
+    ),
+    (
+        "POST",
+        "/instances/00000000-0000-0000-0000-000000000000/cover/delete",
+    ),
     ("GET", "/files"),
     ("POST", "/files/scan"),
     ("GET", "/files/upload"),
@@ -461,6 +474,7 @@ const APP_ROUTES: &[&str] = &[
     "/opds",
     "/opds/publications",
     "/opds/files/00000000-0000-0000-0000-000000000000",
+    "/opds/covers/00000000-0000-0000-0000-000000000000",
 ];
 
 const PUBLIC_ROUTES: &[&str] = &[

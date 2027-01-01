@@ -14,7 +14,7 @@ use base64::{
     prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD},
 };
 use diesel::prelude::*;
-use diesel_async::RunQueryDsl;
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use futures_util::TryStreamExt;
 use hmac::{Hmac, KeyInit, Mac};
 use object_store::{
@@ -35,6 +35,7 @@ use crate::{
     AppState,
     catalogue::{Candidate, opf, store},
     config::BucketConfig,
+    covers,
     schema::{digital_files, instances},
 };
 
@@ -245,6 +246,14 @@ pub fn media_type(key: &str) -> Option<&'static str> {
         .map(|(_, media_type)| *media_type)
 }
 
+/// What an EPUB says about itself.
+#[derive(Default)]
+struct Book {
+    candidate: Option<Candidate>,
+    /// A picture that is ready to keep
+    cover: Option<Vec<u8>>,
+}
+
 /// Compares the bucket with the database.
 pub async fn scan(state: &AppState) -> anyhow::Result<ScanResult> {
     let files = state.files.as_ref().context("S3_BUCKET is not set")?;
@@ -339,20 +348,20 @@ async fn index(
     media_type: &str,
 ) -> anyhow::Result<bool> {
     let mut readable = true;
-    let candidate = if media_type == "application/epub+zip" {
+    let book = if media_type == "application/epub+zip" {
         read_epub(Arc::clone(&files.store), object.clone())
             .await
             .unwrap_or_else(|error| {
                 let key = &object.location;
                 tracing::warn!("failed to read metadata from {key}: {error:#}");
                 readable = false;
-                None
+                Book::default()
             })
     } else {
-        None
+        Book::default()
     };
     let edition = files.edition(&object.location);
-    save(state, object, media_type, candidate, edition).await?;
+    save(state, object, media_type, book, edition).await?;
     Ok(readable)
 }
 
@@ -360,22 +369,33 @@ async fn save(
     state: &AppState,
     object: &ObjectMeta,
     media_type: &str,
-    candidate: Option<Candidate>,
+    book: Book,
     edition: Option<Uuid>,
 ) -> anyhow::Result<()> {
     let mut conn = state.db.get().await?;
+    conn.transaction(async |conn| save_in(conn, object, media_type, book, edition).await)
+        .await
+}
+
+async fn save_in(
+    conn: &mut AsyncPgConnection,
+    object: &ObjectMeta,
+    media_type: &str,
+    Book { candidate, cover }: Book,
+    edition: Option<Uuid>,
+) -> anyhow::Result<()> {
     let chosen: Option<i64> = match edition {
         Some(uuid) => instances::table
             .filter(instances::uuid.eq(uuid))
             .select(instances::id)
-            .first(&mut conn)
+            .first(conn)
             .await
             .optional()?,
         None => None,
     };
     let matches = match (chosen, &candidate) {
         (Some(id), _) => vec![id],
-        (None, Some(candidate)) => store::matching(&mut conn, &candidate.record).await?,
+        (None, Some(candidate)) => store::matching(conn, &candidate.record).await?,
         (None, None) => Vec::new(),
     };
     // Several editions can share an ISBN by mistake. A librarian has to choose then.
@@ -383,14 +403,26 @@ async fn save(
         [id] => Some(*id),
         _ => None,
     };
+    let old_cover: Option<i64> = digital_files::table
+        .filter(digital_files::object_key.eq(object.location.as_ref()))
+        .select(digital_files::cover_id)
+        .first(conn)
+        .await
+        .optional()?
+        .flatten();
+    let cover_id = match cover {
+        Some(jpeg) => Some(covers::add(conn, &jpeg).await?),
+        None => None,
+    };
     let values = (
         digital_files::version.eq(version(object)),
         digital_files::size.eq(i64::try_from(object.size)?),
         digital_files::media_type.eq(media_type),
         digital_files::candidate.eq(candidate.map(serde_json::to_value).transpose()?),
         digital_files::present.eq(true),
+        digital_files::cover_id.eq(cover_id),
     );
-    diesel::insert_into(digital_files::table)
+    let id = diesel::insert_into(digital_files::table)
         .values((
             digital_files::object_key.eq(object.location.as_ref()),
             digital_files::instance_id.eq(instance_id),
@@ -400,19 +432,18 @@ async fn save(
         .do_update()
         // Keeps the instance, which a librarian may have chosen.
         .set(values)
-        .execute(&mut conn)
+        .returning(digital_files::id)
+        .get_result(conn)
         .await?;
+    covers::use_from_file(conn, id, old_cover).await?;
     Ok(())
 }
 
-/// Reads the metadata in an EPUB file without downloading all of it.
-async fn read_epub(
-    store: Arc<dyn ObjectStore>,
-    object: ObjectMeta,
-) -> anyhow::Result<Option<Candidate>> {
+/// Reads the metadata and cover in an EPUB file without downloading all of it.
+async fn read_epub(store: Arc<dyn ObjectStore>, object: ObjectMeta) -> anyhow::Result<Book> {
     let handle = Handle::current();
     let key = object.location.to_string();
-    let package = tokio::task::spawn_blocking(move || {
+    let (package, cover) = tokio::task::spawn_blocking(move || {
         let file = RemoteFile {
             store,
             object,
@@ -422,30 +453,44 @@ async fn read_epub(
             block_start: 0,
         };
         let mut archive = zip::ZipArchive::new(file)?;
-        let mut read = |name: &str| -> anyhow::Result<String> {
-            let mut text = String::new();
+        let mut read = |name: &str, limit: u64| -> anyhow::Result<Vec<u8>> {
+            let mut content = Vec::new();
             archive
                 .by_name(name)?
-                .take(MAX_METADATA)
-                .read_to_string(&mut text)?;
-            Ok(text)
+                .take(limit)
+                .read_to_end(&mut content)?;
+            Ok(content)
         };
-        let path = opf::package_path(&read("META-INF/container.xml")?)?
-            .context("the file doesn't name its package document")?;
-        read(&path)
+        let path = opf::package_path(&String::from_utf8(read(
+            "META-INF/container.xml",
+            MAX_METADATA,
+        )?)?)?
+        .context("the file doesn't name its package document")?;
+        let package = String::from_utf8(read(&path, MAX_METADATA)?)?;
+        // A book without a cover is still a book.
+        let limit = u64::try_from(covers::MAX_FILE)?;
+        let cover = opf::cover_path(&package, &path)
+            .and_then(|path| path.map(|path| read(&path, limit)).transpose());
+        anyhow::Ok((package, cover))
     })
     .await??;
-    let record = opf::read(&package)?;
-    if record.title.is_empty() {
-        return Ok(None);
+    let cover = match cover {
+        Ok(Some(file)) => covers::convert(file).await.map(Some),
+        other => other,
     }
-    Ok(Some(Candidate {
+    .unwrap_or_else(|error| {
+        tracing::warn!("failed to read the cover in {key}: {error:#}");
+        None
+    });
+    let record = opf::read(&package)?;
+    let candidate = (!record.title.is_empty()).then(|| Candidate {
         source: "file".to_owned(),
         key,
         format: "opf".to_owned(),
         original: package.replace('\0', ""),
         record,
-    }))
+    });
+    Ok(Book { candidate, cover })
 }
 
 /// Reads parts of an object as they are needed. Blocks, so don't use it in async code.

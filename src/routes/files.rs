@@ -18,6 +18,7 @@ use crate::{
     AppError, AppState,
     auth::User,
     catalogue::{Candidate, store},
+    covers,
     db::Deadline,
     extract::{Form, Path, Query},
     files::{self, UploadForm},
@@ -269,6 +270,7 @@ async fn attach(
     if updated == 0 {
         return Err(AppError::NotFound);
     }
+    covers::use_from_file(&mut conn, id, None).await?;
     Ok(Redirect::to("/files").into_response())
 }
 
@@ -305,6 +307,7 @@ async fn create(
                 .set(digital_files::instance_id.eq(instance_id))
                 .execute(conn)
                 .await?;
+            covers::use_from_file(conn, id, None).await?;
             Ok::<_, AppError>(store::load(conn, instance_id, false).await?.work_uuid)
         })
         .await?;

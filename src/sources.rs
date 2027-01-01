@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, bail, ensure};
 use diesel::{prelude::*, sql_query, sql_types};
 use diesel_async::RunQueryDsl;
 use futures_util::future::BoxFuture;
+use reqwest::header::LOCATION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -16,12 +17,14 @@ use crate::{
         Candidate, Contributor, Identifier, Record, Subject, marc,
         record::{clean, normalize_isbn, normalize_lccn},
     },
+    covers,
     oidc::read_limited,
 };
 
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 /// How many matches to ask each source for.
 const MAX_MATCHES: usize = 5;
+const MAX_REDIRECTS: usize = 5;
 
 /// What to look for. Numbers are in the form that `normalize_isbn` and `normalize_lccn` return.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +73,11 @@ pub trait MetadataSource: Send + Sync {
         state: &'a AppState,
         query: &'a Query,
     ) -> BoxFuture<'a, anyhow::Result<Vec<Candidate>>>;
+
+    /// Where to find a picture of the cover, for a candidate from this source
+    fn cover(&self, _candidate: &Candidate) -> Option<Url> {
+        None
+    }
 }
 
 /// The name of a source, for people.
@@ -112,6 +120,34 @@ async fn fetch(state: &AppState, source: &dyn MetadataSource, url: Url) -> anyho
     ensure!(status.is_success(), "the server answered with {status}");
     let body = read_limited(response, MAX_RESPONSE).await?;
     String::from_utf8(body).context("the answer isn't UTF-8")
+}
+
+/// Downloads a picture from an address that a source gave.
+pub async fn download(state: &AppState, mut url: Url) -> anyhow::Result<Vec<u8>> {
+    for _ in 0..=MAX_REDIRECTS {
+        let response = state.http.get(url.clone()).send().await?;
+        let status = response.status();
+        if status.is_redirection() {
+            let location = response.headers().get(LOCATION);
+            let location = location.context("a redirect leads nowhere")?.to_str()?;
+            let next = url.join(location)?;
+            ensure!(may_follow(&url, &next), "a redirect leads to another site");
+            url = next;
+            continue;
+        }
+        ensure!(status.is_success(), "the server answered with {status}");
+        return read_limited(response, covers::MAX_FILE).await;
+    }
+    bail!("there are too many redirects")
+}
+
+/// Open Library keeps its covers at the Internet Archive. Nothing else is followed, so that nobody
+/// can make the app send requests inside its own network.
+fn may_follow(from: &Url, to: &Url) -> bool {
+    let archive = to
+        .domain()
+        .is_some_and(|domain| domain == "archive.org" || domain.ends_with(".archive.org"));
+    from.origin() == to.origin() || (archive && to.scheme() == "https")
 }
 
 /// The Library of Congress catalogue, over SRU, <https://www.loc.gov/standards/sru/>.
@@ -184,6 +220,9 @@ impl MetadataSource for Library {
 /// Open Library, <https://openlibrary.org/developers/api>.
 pub struct OpenLibrary {
     pub url: Url,
+    /// For pictures, <https://openlibrary.org/dev/docs/api/covers>. Requests by number, as here, have
+    /// no limit.
+    pub covers: Url,
     pub interval: Duration,
 }
 
@@ -192,6 +231,7 @@ impl OpenLibrary {
     pub fn new(identified: bool) -> anyhow::Result<Self> {
         Ok(Self {
             url: "https://openlibrary.org".parse()?,
+            covers: "https://covers.openlibrary.org".parse()?,
             interval: Duration::from_millis(if identified { 334 } else { 1000 }),
         })
     }
@@ -258,6 +298,16 @@ impl MetadataSource for OpenLibrary {
             };
             self.editions(state, &keys).await
         })
+    }
+
+    fn cover(&self, candidate: &Candidate) -> Option<Url> {
+        let edition: Value = serde_json::from_str(&candidate.original).ok()?;
+        // Such as https://covers.openlibrary.org/b/id/15152634-L.jpg.
+        let address = edition.pointer("/cover/large")?.as_str()?;
+        let (_, name) = address.rsplit_once("/b/id/")?;
+        let number: u64 = name.strip_suffix("-L.jpg")?.parse().ok()?;
+        let path = format!("/b/id/{number}-L.jpg?default=false");
+        self.covers.join(&path).ok()
     }
 }
 
@@ -360,6 +410,40 @@ mod tests {
             record.get(Field::Identifiers),
             "isbn 9780141439518\noclc 703617314\nopenlibrary OL37076991M"
         );
+    }
+
+    #[test]
+    fn covers_have_an_address() {
+        let library = OpenLibrary::new(false).unwrap();
+        let cover = |original: &str| {
+            let url = library.cover(&Candidate {
+                source: "openlibrary".to_owned(),
+                key: String::new(),
+                format: "json".to_owned(),
+                original: original.to_owned(),
+                record: Record::default(),
+            });
+            url.map(String::from)
+        };
+        assert_eq!(
+            cover(r#"{"cover": {"large": "https://covers.openlibrary.org/b/id/12-L.jpg"}}"#)
+                .as_deref(),
+            Some("https://covers.openlibrary.org/b/id/12-L.jpg?default=false")
+        );
+        assert_eq!(cover(r#"{"cover": {"large": "http://x/b/id/../1"}}"#), None);
+        assert_eq!(cover("{}"), None);
+    }
+
+    #[test]
+    fn redirects_stay_within_the_source() {
+        let may = |from: &str, to: &str| may_follow(&from.parse().unwrap(), &to.parse().unwrap());
+        let start = "https://covers.openlibrary.org/a";
+        assert!(may(start, "https://covers.openlibrary.org/b"));
+        assert!(may(start, "https://archive.org/b"));
+        assert!(may(start, "https://ia800603.us.archive.org/b"));
+        assert!(!may(start, "http://archive.org/b"));
+        assert!(!may(start, "https://notarchive.org/b"));
+        assert!(!may(start, "https://169.254.169.254/b"));
     }
 
     #[test]

@@ -1,5 +1,8 @@
 //! Reads the metadata inside EPUB files, <https://www.w3.org/TR/epub-33/#sec-pkg-metadata>.
 
+use percent_encoding::percent_decode_str;
+use url::Url;
+
 use super::{Contributor, Identifier, Record, Subject, language, xml::Element};
 
 /// Finds the package document's path in `META-INF/container.xml`.
@@ -10,6 +13,34 @@ pub fn package_path(container: &str) -> anyhow::Result<Option<String>> {
         .into_iter()
         .map(|file| file.attribute("full-path").to_owned())
         .find(|path| !path.is_empty()))
+}
+
+/// Finds the path of the cover's picture, given the path of the package document.
+pub fn cover_path(package: &str, package_path: &str) -> anyhow::Result<Option<String>> {
+    let root = Element::parse(package)?;
+    let items = root.find_all("item");
+    let epub_3 = items.iter().find(|item| {
+        let mut properties = item.attribute("properties").split_whitespace();
+        properties.any(|property| property == "cover-image")
+    });
+    // Not in the EPUB 2 standard, but most of its books have this.
+    let epub_2 = || {
+        let metas = root.find_all("meta");
+        let meta = metas
+            .iter()
+            .find(|meta| meta.attribute("name") == "cover")?;
+        let id = meta.attribute("content");
+        items.iter().find(|item| item.attribute("id") == id)
+    };
+    let Some(item) = epub_3.or_else(epub_2) else {
+        return Ok(None);
+    };
+    // Links are relative to the package document. The host is only there to make a valid URL.
+    let mut base = Url::parse("http://epub/")?;
+    base.set_path(package_path);
+    let url = base.join(item.attribute("href"))?;
+    let path = percent_decode_str(url.path().trim_start_matches('/')).decode_utf8()?;
+    Ok(Some(path.into_owned()))
 }
 
 pub fn read(package: &str) -> anyhow::Result<Record> {
@@ -168,6 +199,27 @@ mod tests {
         .unwrap();
         assert_eq!(record.title, "Emma");
         assert_eq!(record.get(Field::Contributors), "Doe, Jane | edt");
+    }
+
+    #[test]
+    fn covers_are_found_in_either_version() {
+        let cover = |package: &str, path: &str| cover_path(package, path).unwrap();
+        let epub_3 = r#"<package><manifest><item id="a" href="a.jpg"/>
+            <item id="b" href="../my%20images/b.jpg" properties="x cover-image"/></manifest></package>"#;
+        assert_eq!(
+            cover(epub_3, "OEBPS/é 1/a.opf").as_deref(),
+            Some("OEBPS/my images/b.jpg")
+        );
+        assert_eq!(cover(epub_3, "a.opf").as_deref(), Some("my images/b.jpg"));
+        let epub_2 = r#"<package><metadata><meta name="x" content="b"/><meta name="cover" content="a"/>
+            </metadata><manifest><item id="b" href="b"/><item id="a" href="i/a.jpg"/></manifest></package>"#;
+        assert_eq!(cover(epub_2, "é 1/a.opf").as_deref(), Some("é 1/i/a.jpg"));
+        for none in [
+            r#"<package><meta name="cover" content="gone"/><item id="a" href="a"/></package>"#,
+            r#"<package><item href="a" properties="nav"/></package>"#,
+        ] {
+            assert_eq!(cover(none, "a.opf"), None);
+        }
     }
 
     #[test]

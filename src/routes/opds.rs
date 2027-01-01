@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
-use super::files;
+use super::{covers, files};
 use crate::{
     AppError, AppState,
     auth::User,
@@ -34,6 +34,7 @@ pub fn router() -> Router<AppState> {
         .route("/opds", get(root))
         .route("/opds/publications", get(publications))
         .route("/opds/files/{id}", get(files::download))
+        .route("/opds/covers/{id}", get(covers::show))
 }
 
 /// Tells apps how to sign in, as described at
@@ -165,7 +166,18 @@ async fn publications(
                     })
                 })
                 .collect();
-            json!({"metadata": metadata(stored), "links": downloads})
+            let image = stored.cover.map(|uuid| {
+                json!({
+                    "href": link(&state, &format!("/opds/covers/{uuid}")),
+                    "type": "image/jpeg",
+                })
+            });
+            match image {
+                Some(image) => json!({
+                    "metadata": metadata(stored), "links": downloads, "images": [image],
+                }),
+                None => json!({"metadata": metadata(stored), "links": downloads}),
+            }
         })
         .collect();
 

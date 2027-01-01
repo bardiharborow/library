@@ -9,14 +9,15 @@ use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
+use url::Url;
 use uuid::Uuid;
 
 use crate::{
     AppError, AppState, auth,
     catalogue::{Candidate, marc, store},
-    circulation, files,
+    circulation, covers, files,
     schema::{jobs, lookup_cache},
-    sources::Query,
+    sources::{self, Query},
 };
 
 /// A job is assumed to be abandoned if its worker hasn't said otherwise for this long.
@@ -39,6 +40,8 @@ pub enum Job {
     Import { xml: String },
     /// Finds new and changed files in the bucket.
     Scan,
+    /// Downloads a cover for an instance.
+    Cover { instance_id: i64, url: Url },
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -205,6 +208,17 @@ async fn run(state: &AppState, id: i64, payload: Value) -> anyhow::Result<()> {
             let mut conn = state.db.get().await?;
             finish(&mut conn, id, &result).await?;
         }
+        Job::Cover { instance_id, url } => {
+            let file = sources::download(state, url).await?;
+            let jpeg = covers::convert(file).await?;
+            let mut conn = state.db.get().await?;
+            conn.transaction(async |conn| {
+                let cover = covers::add(conn, &jpeg).await?;
+                covers::set(conn, instance_id, Some(cover)).await?;
+                finish(conn, id, &()).await
+            })
+            .await?;
+        }
     }
     Ok(())
 }
@@ -315,6 +329,7 @@ pub async fn keep_house(state: AppState) {
 pub async fn clean_up(state: &AppState) -> anyhow::Result<()> {
     let mut conn = state.db.get().await?;
     auth::delete_expired_sessions(&mut conn).await?;
+    covers::delete_unused(&mut conn).await?;
     diesel::delete(
         jobs::table
             .filter(jobs::state.eq_any(["done", "failed"]))

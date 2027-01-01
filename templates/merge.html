@@ -10,10 +10,10 @@
 <form method="post" action="/jobs/{{ job }}/apply">
   {% for choice in choices %}
   <fieldset class="choice">
-    <legend>{{ choice.field.label() }}</legend>
+    <legend>{{ choice.label }}</legend>
     {% for o in choice.options %}
-    <label><input type="radio" name="{{ choice.field.key() }}" value="{{ o.value }}" {% if o.checked %}checked{% endif %}>
-      <span>{% for line in o.text.lines() %}{{ line }}<br>{% endfor %}<small>{{ o.sources }}</small></span></label>
+    <label><input type="radio" name="{{ choice.key }}" value="{{ o.value }}" {% if o.checked %}checked{% endif %}>
+      <span>{% for line in o.text.lines() %}{{ line }}<br>{% endfor %}<small>{{ o.sources }}</small></span></label>{% if !o.picture.is_empty() %} <a href="{{ o.picture }}" target="_blank" rel="noreferrer">See the picture in a new tab</a>{% endif %}
     {% endfor %}
   </fieldset>
   {% endfor %}

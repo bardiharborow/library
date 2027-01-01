@@ -54,6 +54,12 @@ fieldset { border: 1px solid var(--line); border-radius: .25rem; margin: 0 0 1.5
 .works li > a { overflow-wrap: anywhere; }
 .works span { color: var(--muted); }
 .works form { margin-inline-start: auto; }
+/* Fixed sizes, so that nothing moves when a picture loads. */
+.cover { inline-size: 9rem; block-size: 13.5rem; object-fit: contain; object-position: 0 0; }
+.with-covers li > div { display: flex; flex-wrap: wrap; gap: .25rem 1rem; min-inline-size: 0; overflow-wrap: anywhere; }
+.with-covers:has(img) li { display: grid; grid-template-columns: 3rem 1fr; }
+.with-covers:has(img) li > div { grid-column: 2; }
+.with-covers img { inline-size: 3rem; block-size: 4.5rem; object-fit: contain; }
 .tags { display: flex; flex-wrap: wrap; gap: .25rem 1rem; list-style: none; padding: 0; margin: 0; }
 .actions, .pages { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; align-items: center; margin-block-start: 1rem; }
 article { background: var(--raised); border-radius: .5rem; padding: .5rem 1rem 1rem; margin-block-end: 1rem; }

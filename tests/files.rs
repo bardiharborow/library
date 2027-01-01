@@ -14,9 +14,13 @@ use serde_json::Value;
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 
-use common::{Client, Page, send, sign_in, test_config, test_state};
+use common::{Client, Page, covers, picture, send, sign_in, test_config, test_state};
 
 fn epub(title: &str, isbn: &str) -> Vec<u8> {
+    epub_with(title, isbn, None)
+}
+
+fn epub_with(title: &str, isbn: &str, cover: Option<&[u8]>) -> Vec<u8> {
     let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default();
     for (name, content) in [
@@ -31,12 +35,17 @@ fn epub(title: &str, isbn: &str) -> Vec<u8> {
             format!(
                 "<package><metadata><title>{title}</title><creator>Austen, Jane</creator>\
                  <identifier>urn:isbn:{isbn}</identifier><language>en</language>\
-                 </metadata></package>"
+                 </metadata><manifest><item href=\"../i%20s/c.png\" \
+                 properties=\"cover-image\"/></manifest></package>"
             ),
         ),
     ] {
         archive.start_file(name, options).unwrap();
         archive.write_all(content.as_bytes()).unwrap();
+    }
+    if let Some(cover) = cover {
+        archive.start_file("i s/c.png", options).unwrap();
+        archive.write_all(cover).unwrap();
     }
     archive.finish().unwrap().into_inner()
 }
@@ -369,7 +378,8 @@ async fn apps_can_browse_and_download() {
     let client = sign_in(&state, "ada", true).await;
     add_book(&client, "Emma", "9780141439518").await;
     add_book(&client, "Only on paper", "9780804429573").await;
-    put(&store, "library/emma.epub", epub("Emma", "9780141439518")).await;
+    let emma = epub_with("Emma", "9780141439518", Some(&picture(4, 6)));
+    put(&store, "library/emma.epub", emma).await;
     scan(&client, &state).await;
 
     let page = opds(&state, "/opds", "wrong").await;
@@ -425,6 +435,12 @@ async fn apps_can_browse_and_download() {
     let path = path.strip_prefix("http://library.test").unwrap();
     let page = opds(&state, path, &password).await;
     assert_eq!(page.status, StatusCode::TEMPORARY_REDIRECT);
+    let image = &publication["images"][0];
+    assert_eq!(image["type"], "image/jpeg");
+    let path = image["href"].as_str().unwrap();
+    let path = path.strip_prefix("http://library.test").unwrap();
+    let page = opds(&state, path, &password).await;
+    assert_eq!(page.headers[header::CONTENT_TYPE], "image/jpeg");
 
     let page = opds(&state, "/opds/publications?query=nothing", &password).await;
     let feed: Value = serde_json::from_str(&page.body).unwrap();
@@ -440,4 +456,65 @@ async fn apps_can_browse_and_download() {
     assert_eq!(client.post(&path, &[]).await.location(), "/account");
     let page = opds(&state, "/opds", &password).await;
     assert_eq!(page.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn covers_are_read_from_files() {
+    let (state, store) = with_bucket().await;
+    let client = sign_in(&state, "ada", true).await;
+    let emma = add_book(&client, "Emma", "9780141439518").await;
+    let other = add_book(&client, "Other", "9780306406157").await;
+    let with_cover = |title, isbn, width| epub_with(title, isbn, Some(&picture(width, 6)));
+    let key = "library/emma.epub";
+    put(&store, key, with_cover("Emma", "9780141439518", 4)).await;
+    let persuasion = with_cover("Persuasion", "9780804429573", 4);
+    put(&store, "library/a.epub", persuasion.clone()).await;
+    put(&store, "library/b.epub", persuasion).await;
+    // A bad cover doesn't hide the rest.
+    let broken = epub_with("Sanditon", "9780140620436", Some(b"x"));
+    put(&store, "library/c.epub", broken).await;
+    let page = scan(&client, &state).await;
+    page.assert_contains("Found 4 new, 0 changed and 0 missing files.");
+    assert!(!page.body.contains("couldn’t be read"));
+    client.get("/files").await.assert_contains("Sanditon");
+    let first = covers(&client.get(&emma).await);
+    assert_eq!(first.len(), 1);
+
+    // Files that wait for review bring their cover along later.
+    let a = file_id(&state, "library/a.epub").await;
+    let b = file_id(&state, "library/b.epub").await;
+    let page = client.post(&format!("/files/{a}/create"), &[]).await;
+    assert_eq!(covers(&client.get(page.location()).await).len(), 1);
+    let page = client.get(&other).await;
+    assert!(covers(&page).is_empty());
+    let (_, rest) = page.body.split_once("<dt>Number</dt><dd>").unwrap();
+    let number = rest.split('<').next().unwrap();
+    client
+        .post(&format!("/files/{b}/attach"), &[("instance", number)])
+        .await;
+    let others = covers(&client.get(&other).await);
+    assert_eq!(others.len(), 1);
+
+    // A new version of the file replaces its own cover.
+    put(&store, key, with_cover("Emma", "9780141439518", 5)).await;
+    scan(&client, &state).await;
+    let second = covers(&client.get(&emma).await);
+    assert_eq!(second.len(), 1);
+    assert_ne!(second, first);
+
+    // But it doesn't replace one from elsewhere.
+    {
+        let mut conn = state.db.get().await.unwrap();
+        diesel::sql_query(
+            "UPDATE instances SET cover_id = (SELECT cover_id FROM digital_files
+                WHERE object_key = 'library/b.epub')
+            WHERE id = (SELECT instance_id FROM digital_files WHERE object_key = 'library/emma.epub')",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    put(&store, key, with_cover("Emma", "9780141439518", 6)).await;
+    scan(&client, &state).await;
+    assert_eq!(covers(&client.get(&emma).await), others);
 }

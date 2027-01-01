@@ -18,6 +18,7 @@
 {% let id = edition.stored.instance_id %}
 <article aria-labelledby="edition-{{ id }}">
   <h3 id="edition-{{ id }}">{% if r.publisher.is_empty() && r.published.is_empty() %}Edition {{ id }}{% else %}{{ r.publisher }}{% if !r.publisher.is_empty() && !r.published.is_empty() %}, {% endif %}{{ r.published }}{% endif %}</h3>
+  {% if let Some(uuid) = edition.stored.cover %}<img class="cover" src="/covers/{{ uuid }}" alt="Cover" {% if !loop.first %}loading="lazy"{% endif %}>{% endif %}
   <dl>
     <dt>Number</dt><dd>{{ id }}</dd>
     {% if !r.carrier.is_empty() %}<dt>Type</dt><dd>{{ edition.carrier() }}</dd>{% endif %}
@@ -48,6 +49,7 @@
     <a href="/instances/{{ edition.stored.instance_uuid }}/edit">Edit</a>
     <a href="/lookup?instance={{ edition.stored.instance_uuid }}">Look up</a>
     <a href="/instances/{{ edition.stored.instance_uuid }}/items">Add a copy</a>
+    <a href="/instances/{{ edition.stored.instance_uuid }}/cover">{% if edition.stored.cover.is_some() %}Change the cover{% else %}Add a cover{% endif %}</a>
     {% if has_bucket %}<a href="/files/upload?instance={{ edition.stored.instance_uuid }}">Upload a file</a>{% endif %}
     {% endif %}
   </div>

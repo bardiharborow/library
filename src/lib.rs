@@ -2,6 +2,7 @@ pub mod auth;
 pub mod catalogue;
 pub mod circulation;
 pub mod config;
+pub mod covers;
 pub mod db;
 pub mod error;
 pub mod extract;

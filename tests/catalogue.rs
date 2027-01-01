@@ -10,7 +10,7 @@ use std::{
 
 use app::{
     AppState, jobs,
-    schema::{jobs as jobs_table, source_records},
+    schema::{covers as covers_table, jobs as jobs_table, source_records},
     sources::{Library, OpenLibrary},
 };
 use axum::{
@@ -23,7 +23,9 @@ use diesel::prelude::*;
 use diesel_async::RunQueryDsl;
 use uuid::Uuid;
 
-use common::{Client, ORIGIN, Page, last_id, last_instance, sign_in, test_config, test_state};
+use common::{
+    Client, ORIGIN, Page, covers, last_id, last_instance, picture, sign_in, test_config, test_state,
+};
 
 const LOC: &str = include_str!("data/loc-sru.xml");
 
@@ -273,7 +275,16 @@ async fn answer(
     let body = match uri.path() {
         "/sru" if stub.loc_is_down => return (StatusCode::BAD_GATEWAY, String::new()),
         "/sru" => LOC,
-        "/api/books" => include_str!("data/openlibrary-books.json"),
+        "/api/books" => {
+            let books = include_str!("data/openlibrary-books.json");
+            // The real edition has no cover.
+            let mut books: serde_json::Value = serde_json::from_str(books).unwrap();
+            for book in books.as_object_mut().unwrap().values_mut() {
+                let large = "https://covers.openlibrary.org/b/id/12-L.jpg";
+                book["cover"] = serde_json::json!({ "large": large });
+            }
+            return (StatusCode::OK, books.to_string());
+        }
         "/search.json" => include_str!("data/openlibrary-search.json"),
         _ => return (StatusCode::NOT_FOUND, String::new()),
     };
@@ -284,6 +295,12 @@ async fn with_catalogues(stub: &Catalogues) -> AppState {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let app = Router::new()
+        // Open Library redirects too.
+        .route(
+            "/b/id/12-L.jpg",
+            get(async || axum::response::Redirect::to("/picture")),
+        )
+        .route("/picture", get(async || picture(80, 120)))
         .route("/{*path}", get(answer))
         .with_state(stub.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -296,6 +313,7 @@ async fn with_catalogues(stub: &Catalogues) -> AppState {
         }),
         Box::new(OpenLibrary {
             url: url.parse().unwrap(),
+            covers: url.parse().unwrap(),
             interval,
         }),
     ]);
@@ -580,4 +598,127 @@ async fn links_have_no_database_ids() {
     for path in ["/works/1", "/works/x", &format!("/works/{instance}")] {
         assert_eq!(client.get(path).await.status, StatusCode::NOT_FOUND);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn covers_come_from_lookups() {
+    let state = with_catalogues(&Catalogues::default()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let job = look_up(&client, &state, "/lookup", "isbn", "9780141439518").await;
+    client
+        .get(&job)
+        .await
+        .assert_contains("name=\"cover\" value=\"1\" checked");
+    let apply = format!("{job}/apply");
+    for wrong in ["9", "x"] {
+        let page = client
+            .post(&apply, &[("title", "1"), ("cover", wrong)])
+            .await;
+        assert_eq!(page.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let picks = [("title", "1"), ("identifiers", "1"), ("cover", "1")];
+    let page = client.post(&apply, &picks).await;
+    let work = page.location().to_owned();
+    assert!(covers(&client.get(&work).await).is_empty());
+    assert!(jobs::run_next(&state).await.unwrap());
+    let page = client.get(&work).await;
+    let cover = covers(&page).pop().unwrap();
+
+    // Another lookup keeps it, unless told otherwise.
+    let path = format!("/lookup?instance={}", last_instance(&page));
+    let job = look_up(&client, &state, &path, "isbn", "9780141439518").await;
+    let page = client.get(&job).await;
+    page.assert_contains("name=\"cover\" value=\"current\" checked");
+    page.assert_contains(&format!("href=\"{cover}\""));
+    client.post(&format!("{job}/apply"), &[]).await;
+    assert!(!jobs::run_next(&state).await.unwrap());
+    assert_eq!(covers(&client.get(&work).await), [cover]);
+    client
+        .post(&format!("{job}/apply"), &[("cover", "none")])
+        .await;
+    assert!(covers(&client.get(&work).await).is_empty());
+}
+
+async fn upload_cover(client: &Client, instance: Uuid, file: &[u8]) -> Page {
+    let request = Request::post(format!("/instances/{instance}/cover"))
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=x");
+    let mut body =
+        b"--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a\"\r\n\r\n".to_vec();
+    body.extend_from_slice(file);
+    body.extend_from_slice(b"\r\n--x--\r\n");
+    client.send(request, body).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn librarians_upload_and_remove_covers() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let member = sign_in(&state, "bob", false).await;
+    let (work, first) = add(&client, &book("Emma", &[])).await;
+    client
+        .post(&format!("/instances/new?work={work}"), &[])
+        .await;
+    let work = format!("/works/{work}");
+    let second = last_instance(&client.get(&work).await);
+    assert_ne!(first, second);
+
+    let page = upload_cover(&client, second, b"%PDF").await;
+    assert_eq!(page.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let page = upload_cover(&member, second, &picture(4, 6)).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    let page = upload_cover(&client, second, &picture(4, 6)).await;
+    assert_eq!(page.location(), work);
+
+    // Lists show the first cover that any edition has.
+    let old = covers(&member.get("/").await);
+    assert_eq!(old.len(), 1);
+    assert_eq!(covers(&member.get(&work).await), old);
+    let page = member.get(&old[0]).await;
+    assert_eq!(page.headers[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(
+        page.headers[header::CACHE_CONTROL],
+        "private, max-age=31536000, immutable"
+    );
+    assert!(page.body.contains("JFIF"));
+
+    // The largest that is allowed. The rest of the form doesn't count.
+    let mut large = picture(4, 6);
+    large.resize(app::covers::MAX_FILE, 0);
+    let page = upload_cover(&client, first, &large).await;
+    assert_eq!(page.location(), work);
+    large.resize(app::covers::MAX_FILE + 5000, 0);
+    let page = upload_cover(&client, first, &large).await;
+    assert_eq!(page.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let both = covers(&client.get(&work).await);
+    assert_eq!(both.len(), 2);
+    assert_eq!(covers(&client.get("/").await), both[..1]);
+
+    let path = format!("/instances/{second}/cover");
+    assert_eq!(covers(&client.get(&path).await), old);
+    let page = client.post(&format!("{path}/delete"), &[]).await;
+    assert_eq!(page.location(), work);
+    assert_eq!(covers(&client.get(&work).await), both[..1]);
+    assert_eq!(member.get(&old[0]).await.status, StatusCode::NOT_FOUND);
+
+    // Pictures that nothing uses are deleted, after a while.
+    let count = async |age: i32| {
+        let mut conn = state.db.get().await.unwrap();
+        diesel::sql_query(format!(
+            "UPDATE covers SET created_at = now() - make_interval(hours => {age})"
+        ))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        drop(conn);
+        jobs::clean_up(&state).await.unwrap();
+        let mut conn = state.db.get().await.unwrap();
+        covers_table::table
+            .count()
+            .get_result::<i64>(&mut conn)
+            .await
+            .unwrap()
+    };
+    assert_eq!(count(23).await, 2);
+    assert_eq!(count(25).await, 1);
 }

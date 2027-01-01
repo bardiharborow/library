@@ -12,6 +12,7 @@ use axum::{
 use diesel_async::AsyncConnection;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
+use url::Url;
 use uuid::Uuid;
 
 use super::{ids::Table, pages};
@@ -19,6 +20,7 @@ use crate::{
     AppError, AppState,
     auth::User,
     catalogue::{Candidate, Field, Record, store},
+    covers,
     db::Deadline,
     extract::{Form, Path, Query, Upload},
     files::ScanResult,
@@ -28,6 +30,8 @@ use crate::{
 
 /// Thousands of records, which still fit in memory several times over.
 const MAX_IMPORT: usize = 8 * 1024 * 1024;
+/// The name of the form field for the cover, which isn't a [`Field`] because it isn't text.
+const COVER: &str = "cover";
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -155,8 +159,10 @@ async fn import(
     State(state): State<AppState>,
     Extension(deadline): Extension<Deadline>,
     _: User,
-    Upload(xml): Upload,
+    Upload(file): Upload,
 ) -> Result<Response, AppError> {
+    let xml = String::from_utf8(file.into())
+        .map_err(|_error| AppError::Validation("The file isn't UTF-8 text.".to_owned()))?;
     // Postgres can't store this character, and XML doesn't allow it either.
     if xml.contains('\0') || !xml.contains('<') {
         return Err(AppError::Validation(
@@ -211,7 +217,9 @@ struct Which {
 }
 
 struct Choice {
-    field: Field,
+    /// The name of the form field
+    key: &'static str,
+    label: &'static str,
     options: Vec<Alternative>,
 }
 
@@ -221,6 +229,8 @@ struct Alternative {
     text: String,
     sources: String,
     checked: bool,
+    /// Where to see the picture, if this is a cover
+    picture: String,
 }
 
 fn result<T: DeserializeOwned + Default>(value: Option<Value>) -> Result<T, AppError> {
@@ -260,9 +270,17 @@ async fn show(
             });
         }
         let current = match instance_id {
-            Some(id) => Some(store::load(&mut conn, *id, false).await?.record),
+            Some(id) => Some(store::load(&mut conn, *id, false).await?),
             None => None,
         };
+        let candidates_used = same_book(&candidates, which.r#match);
+        let mut choices = choices(
+            &candidates_used,
+            current.as_ref().map(|stored| &stored.record),
+            work_id.is_some(),
+        );
+        let cover = current.and_then(|stored| stored.cover);
+        choices.extend(cover_choice(&state, &candidates_used, cover));
         return pages::render(&MergePage {
             user: Some(user),
             job: status.uuid,
@@ -272,11 +290,7 @@ async fn show(
                 .into_iter()
                 .map(|(source, error)| (sources::label(&source).to_owned(), error))
                 .collect(),
-            choices: choices(
-                &same_book(&candidates, which.r#match),
-                current.as_ref(),
-                work_id.is_some(),
-            ),
+            choices,
         });
     }
     let mut page = JobPage {
@@ -285,6 +299,7 @@ async fn show(
             Job::Lookup { .. } => "Look up",
             Job::Import { .. } => "Import",
             Job::Scan => "Scan for files",
+            Job::Cover { .. } => "Download a cover",
         },
         running: matches!(status.state.as_str(), "queued" | "running"),
         error: status.error,
@@ -357,6 +372,7 @@ fn choices(
                 text: now,
                 sources: "Current value".to_owned(),
                 checked: true,
+                picture: String::new(),
             });
         }
         for (i, candidate) in candidates {
@@ -375,6 +391,7 @@ fn choices(
                     text,
                     sources: source.to_owned(),
                     checked: options.is_empty(),
+                    picture: String::new(),
                 });
             }
         }
@@ -387,11 +404,66 @@ fn choices(
                 text: String::new(),
                 sources: "Leave empty".to_owned(),
                 checked: false,
+                picture: String::new(),
             });
         }
-        choices.push(Choice { field, options });
+        choices.push(Choice {
+            key: field.key(),
+            label: field.label(),
+            options,
+        });
     }
     choices
+}
+
+/// Lists the covers to choose from, like [`choices`] does for the other values.
+fn cover_choice(
+    state: &AppState,
+    candidates: &[(usize, &Candidate)],
+    current: Option<Uuid>,
+) -> Option<Choice> {
+    let option = |value: String, sources: &str, picture: String| Alternative {
+        value,
+        text: String::new(),
+        sources: sources.to_owned(),
+        checked: false,
+        picture,
+    };
+    let mut options: Vec<_> = current
+        .into_iter()
+        .map(|uuid| {
+            let picture = format!("/covers/{uuid}");
+            option("current".to_owned(), "Current cover", picture)
+        })
+        .collect();
+    options.extend(candidates.iter().filter_map(|(i, candidate)| {
+        let url = cover_of(state, candidate)?;
+        let source = sources::label(&candidate.source);
+        Some(option(i.to_string(), source, url.into()))
+    }));
+    options.first_mut()?.checked = true;
+    options.push(option("none".to_owned(), "No cover", String::new()));
+    Some(Choice {
+        key: COVER,
+        label: "Cover",
+        options,
+    })
+}
+
+fn cover_of(state: &AppState, candidate: &Candidate) -> Option<Url> {
+    let mut sources = state.sources.iter();
+    let source = sources.find(|source| source.id() == candidate.source)?;
+    source.cover(candidate)
+}
+
+/// The candidate with the number that was picked.
+fn picked<'a>(
+    candidates: &'a [Candidate],
+    pick: &str,
+    label: &str,
+) -> Result<&'a Candidate, AppError> {
+    let candidate = pick.parse().ok().and_then(|i: usize| candidates.get(i));
+    candidate.ok_or_else(|| AppError::Validation(format!("Choose a value for {label}.")))
 }
 
 async fn apply(
@@ -428,10 +500,7 @@ async fn apply(
                     record.copy(field, &Record::default());
                     known.remove(field.key());
                 } else if pick != "current" {
-                    let candidate = pick.parse().ok().and_then(|i: usize| candidates.get(i));
-                    let candidate = candidate.ok_or_else(|| {
-                        AppError::Validation(format!("Choose a value for {}.", field.label()))
-                    })?;
+                    let candidate = picked(&candidates, pick, field.label())?;
                     record.copy(field, &candidate.record);
                     known.insert(field.key().to_owned(), candidate.source.clone());
                     if !used.contains(&candidate) {
@@ -439,6 +508,14 @@ async fn apply(
                     }
                 }
             }
+            let cover = match picks.get(COVER).map_or("current", String::as_str) {
+                "current" => None,
+                "none" => Some(None),
+                pick => {
+                    let candidate = picked(&candidates, pick, "Cover")?;
+                    Some(cover_of(&state, candidate))
+                }
+            };
             if record.title.is_empty() && work_id.is_none() {
                 return Err(AppError::Validation("Choose a title.".to_owned()));
             }
@@ -461,8 +538,17 @@ async fn apply(
             for candidate in used {
                 store::keep_original(conn, instance_id, candidate).await?;
             }
+            match cover {
+                None => {}
+                Some(None) => covers::set(conn, instance_id, None).await?,
+                Some(Some(url)) => {
+                    jobs::add(conn, &Job::Cover { instance_id, url }).await?;
+                }
+            }
             Ok(store::load(conn, instance_id, false).await?.work_uuid)
         })
         .await?;
+    // In case there is a cover to download.
+    state.new_job.notify_one();
     Ok(Redirect::to(&format!("/works/{work}")).into_response())
 }

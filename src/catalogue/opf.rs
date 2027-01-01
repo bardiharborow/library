@@ -98,6 +98,7 @@ pub fn read(package: &str) -> anyhow::Result<Record> {
                 dates: String::new(),
                 role: role.unwrap_or_else(|| default.to_owned()),
                 uri: String::new(),
+                display_name: String::new(),
             }
         }
     };

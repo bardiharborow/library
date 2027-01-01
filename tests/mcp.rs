@@ -66,6 +66,7 @@ async fn add(state: &AppState, title: &str) -> (i64, Uuid) {
             dates: "1775-1817".to_owned(),
             role: "aut".to_owned(),
             uri: String::new(),
+            display_name: String::new(),
         }],
         subjects: vec![Subject {
             scheme: "lcsh".to_owned(),
@@ -199,7 +200,7 @@ async fn assistants_can_search() {
             "works": [{
                 "id": emma,
                 "title": "Emma",
-                "contributors": [{"name": "Austen, Jane", "role": "author"}],
+                "contributors": [{"name": "Jane Austen", "role": "author"}],
                 "url": format!("http://library.test/works/{emma}"),
             }],
         })
@@ -254,7 +255,7 @@ async fn assistants_see_what_their_user_can() {
         json!({
             "id": work,
             "title": "Emma",
-            "contributors": [{"name": "Austen, Jane", "role": "author"}],
+            "contributors": [{"name": "Jane Austen", "role": "author"}],
             "subjects": ["Matchmaking"],
             "url": format!("http://library.test/works/{work}"),
             "editions": [{

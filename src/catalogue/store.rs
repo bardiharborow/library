@@ -303,7 +303,7 @@ async fn contributors(
     work_ids: &[i64],
 ) -> Result<HashMap<i64, Vec<Contributor>>, AppError> {
     let mut found: HashMap<i64, Vec<Contributor>> = HashMap::new();
-    for (work_id, role, kind, name, dates, uri) in contributions::table
+    for (work_id, role, kind, name, dates, uri, display_name) in contributions::table
         .inner_join(agents::table)
         .filter(contributions::work_id.eq_any(work_ids))
         .order(contributions::id)
@@ -314,8 +314,9 @@ async fn contributors(
             agents::short_name,
             agents::dates,
             agents::uri,
+            agents::display_name,
         ))
-        .load::<(i64, String, String, String, String, String)>(conn)
+        .load::<(i64, String, String, String, String, String, String)>(conn)
         .await?
     {
         found.entry(work_id).or_default().push(Contributor {
@@ -324,6 +325,7 @@ async fn contributors(
             dates,
             role,
             uri,
+            display_name,
         });
     }
     Ok(found)
@@ -488,7 +490,9 @@ async fn write_lists(
                 agents::uri.eq(sql("COALESCE(NULLIF(excluded.uri, ''), agents.uri)")),
                 agents::dates.eq(sql("COALESCE(NULLIF(excluded.dates, ''), agents.dates)")),
             ))
-            .returning(agents::id)
+            .returning(sql::<sql_types::BigInt>(
+                "COALESCE(agents.merged_into, agents.id)",
+            ))
             .get_result(conn)
             .await?;
         diesel::insert_into(contributions::table)
@@ -557,14 +561,17 @@ async fn write_identifiers(
 }
 
 /// Updates what searches find. Matches in the title rank highest.
-async fn index(conn: &mut AsyncPgConnection, work_id: i64) -> Result<(), AppError> {
+pub(super) async fn index(conn: &mut AsyncPgConnection, work_id: i64) -> Result<(), AppError> {
     sql_query(
         "INSERT INTO work_search (work_id, document)
         SELECT id,
             setweight(to_tsvector('simple', unaccent(title || ' ' || subtitle)), 'A')
             || setweight(to_tsvector('simple', unaccent(coalesce((
-                SELECT string_agg(name, ' ') FROM contributions
-                JOIN agents ON agents.id = agent_id WHERE work_id = works.id), ''))), 'B')
+                SELECT string_agg(concat_ws(' ', name, NULLIF(display_name, name)), ' ')
+                FROM contributions
+                -- Also by the names of duplicates
+                JOIN agents ON agents.id = agent_id OR agents.merged_into = agent_id
+                WHERE work_id = works.id), ''))), 'B')
             || setweight(to_tsvector('simple', unaccent(coalesce((
                 SELECT string_agg(term, ' ') FROM work_subjects
                 JOIN subjects ON subjects.id = subject_id WHERE work_id = works.id), ''))), 'C')

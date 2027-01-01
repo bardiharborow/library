@@ -8,6 +8,7 @@
     <h1>{{ heading }}</h1>
     {% if !page.works.is_empty() %}<p>{{ page.total }} {% if page.total == 1 %}work{% else %}works{% endif %}{% if number > 1 %}, page {{ number }}{% endif %}</p>{% endif %}
     {% if !uri.is_empty() %}<p><a href="{{ uri }}" rel="noreferrer">Authority record</a></p>{% endif %}
+    {% if let Some(link) = edit %}<p><a href="{{ link }}">Edit name and duplicates</a></p>{% endif %}
   </div>
   <search>
     <form action="/" class="inline">
@@ -25,7 +26,7 @@
   <li>
     {% call a::art(work.cover, work.uuid, work.title, "", loop.index > 12, false) %}{% endcall %}
     <a href="/works/{{ work.uuid }}">{{ work.title }}{% if !work.subtitle.is_empty() %}<span class="subtitle">: {{ work.subtitle }}</span>{% endif %}</a>
-    {% if !work.contributors.is_empty() %}<p>{% for c in work.contributors %}{% if !loop.first %}; {% endif %}{{ c.name }}{% if c.role != "aut" %} ({{ c.role_label() }}){% endif %}{% endfor %}</p>{% endif %}
+    {% if !work.contributors.is_empty() %}<p>{% for c in work.contributors %}{% if !loop.first %}; {% endif %}{{ c.display_name() }}{% if c.role != "aut" %} ({{ c.role_label() }}){% endif %}{% endfor %}</p>{% endif %}
   </li>
   {% endfor %}
 </ul>

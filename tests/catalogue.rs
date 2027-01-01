@@ -65,7 +65,7 @@ async fn records_are_added_found_edited_and_deleted() {
     let (work, instance) = add(&client, &form).await;
     let page = client.get(&format!("/works/{work}")).await;
     page.assert_contains("<h1 lang=\"es\">Cien años de soledad</h1>");
-    page.assert_contains("Rabassa, Gregory</a> (translator)");
+    page.assert_contains("Gregory Rabassa</a> (translator)");
     page.assert_contains("Sudamericana, 1967");
     page.assert_contains("<dd>volume</dd>");
 
@@ -406,7 +406,7 @@ async fn values_are_picked_from_several_sources() {
     let work = page.location().to_owned();
     let page = client.get(&work).await;
     page.assert_contains("Pride and Prejudice</h1>");
-    page.assert_contains(">Jones, Vivien</a> (contributor)");
+    page.assert_contains(">Vivien Jones</a> (contributor)");
     assert!(!page.body.contains("1952-"));
     assert!(!page.body.contains("PR4034"));
     let instance = last_instance(&page);
@@ -576,33 +576,235 @@ async fn pages_run_no_scripts() {
 async fn dates_tell_people_with_the_same_name_apart() {
     let state = test_state(test_config()).await;
     let client = sign_in(&state, "ada", true).await;
-    let agent = |page: &str| {
-        let (_, rest) = page.split_once("href=\"/agents/").unwrap();
-        rest.split('"').next().unwrap().to_owned()
-    };
     let older = [("contributors", "Smith, John | aut |  |  | 1900-1980")];
     let (first, instance) = add(&client, &book("First", &older)).await;
     let page = client.get(&format!("/works/{first}")).await;
-    page.assert_contains(">Smith, John</a>");
+    page.assert_contains(">John Smith</a>");
     let older = agent(&page.body);
     let page = client.get(&format!("/agents/{older}")).await;
-    page.assert_contains("Smith, John, 1900-1980</h1>");
+    page.assert_contains("John Smith, 1900-1980</h1>");
     let page = client.get(&format!("/instances/{instance}/edit")).await;
     page.assert_contains("Smith, John | aut |  |  | 1900-1980");
 
     let younger = [("contributors", "Smith, John | aut |  |  | 1971-")];
     let (second, _) = add(&client, &book("Second", &younger)).await;
     let page = client.get(&format!("/works/{second}")).await;
-    page.assert_contains(">Smith, John, 1971-</a>");
+    page.assert_contains(">John Smith, 1971-</a>");
     assert_ne!(agent(&page.body), older);
     let page = client.get(&format!("/works/{first}")).await;
-    page.assert_contains(">Smith, John, 1900-1980</a>");
+    page.assert_contains(">John Smith, 1900-1980</a>");
 
     // Dates in the name are the same person.
     let typed = [("contributors", "Smith, John, 1900-1980")];
     let (third, _) = add(&client, &book("Third", &typed)).await;
     let page = client.get(&format!("/works/{third}")).await;
     assert_eq!(agent(&page.body), older);
+}
+
+/// The UUID of the first person on a page.
+fn agent(page: &str) -> String {
+    let (_, rest) = page.split_once("href=\"/agents/").unwrap();
+    rest.split('"').next().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_are_shown_in_reading_order() {
+    use diesel::{dsl::sql, select, sql_types::Text};
+
+    let state = test_state(test_config()).await;
+    let mut conn = state.db.get().await.unwrap();
+    for (name, dates, shown) in [
+        ("Austen, Jane", "", "Jane Austen"),
+        ("Möller, Tomas, 1971-", "1971-", "Tomas Möller"),
+        ("Beethoven, Ludwig van", "", "Ludwig van Beethoven"),
+        ("Ellington, Duke", "", "Duke Ellington"),
+        ("Ōe, Émile", "", "Émile Ōe"),
+        (
+            "King, Martin Luther, Jr., 1929-1968",
+            "1929-1968",
+            "Martin Luther King Jr.",
+        ),
+        (
+            "Lewis, C. S., (Clive Staples), 1898-1963",
+            "1898-1963",
+            "C. S. Lewis",
+        ),
+        ("Jane Austen", "", "Jane Austen"),
+        ("Plato", "", "Plato"),
+        ("John Paul II, Pope", "", "John Paul II, Pope"),
+        ("Leonardo, da Vinci", "", "Leonardo, da Vinci"),
+        ("Charles, Prince of Wales", "", "Charles, Prince of Wales"),
+        (
+            "Byron, George Gordon, Baron",
+            "",
+            "Byron, George Gordon, Baron",
+        ),
+    ] {
+        let found: String = select(
+            sql::<Text>("agent_display_name('person', ")
+                .bind::<Text, _>(name)
+                .sql(", ")
+                .bind::<Text, _>(dates)
+                .sql(", '')"),
+        )
+        .get_result(&mut conn)
+        .await
+        .unwrap();
+        assert_eq!(found, shown);
+    }
+    let found: String = select(sql::<Text>(
+        "agent_display_name('organization', 'Penguin, Inc', '', '')",
+    ))
+    .get_result(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(found, "Penguin, Inc");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn librarians_choose_the_name_to_show() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let (work, _) = add(
+        &client,
+        &book("Graphics", &[("contributors", "Möller, Tomas")]),
+    )
+    .await;
+    let id = agent(&client.get(&format!("/works/{work}")).await.body);
+    let member = sign_in(&state, "bob", false).await;
+    let page = member.get(&format!("/agents/{id}")).await;
+    assert!(!page.body.contains("/edit"));
+    let page = client.get(&format!("/agents/{id}")).await;
+    page.assert_contains(&format!("/agents/{id}/edit"));
+
+    let form = [("name", " Tomas  Akenine-Möller ")];
+    let page = client.post(&format!("/agents/{id}/edit"), &form).await;
+    assert_eq!(page.location(), format!("/agents/{id}"));
+    let page = client.get("/?q=%22tomas+akenine-moller%22").await;
+    page.assert_contains("<p>Tomas Akenine-Möller</p>");
+    client
+        .post(&format!("/agents/{id}/edit"), &[("name", "")])
+        .await;
+    client
+        .get("/?q=akenine")
+        .await
+        .assert_contains("Nothing matches");
+    let page = client.get("/?q=%22tomas+moller%22").await;
+    page.assert_contains("<p>Tomas Möller</p>");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicates_are_merged_and_stay_merged() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let uri = "http://id.loc.gov/authorities/names/n79032879";
+    let full = format!("Austen, Jane | aut | {uri} | | 1775-1817");
+    // One work has both, in the same role.
+    let both = format!("Jane Austen\n{full}");
+    let (emma, _) = add(&client, &book("Emma", &[("contributors", &both)])).await;
+    let (persuasion, _) = add(
+        &client,
+        &book("Persuasion", &[("contributors", "Jane Austen")]),
+    )
+    .await;
+    add(
+        &client,
+        &book(
+            "Other",
+            &[("contributors", "Austen, Jane |  |  |  | 1950-")],
+        ),
+    )
+    .await;
+    let duplicate = agent(&client.get(&format!("/works/{persuasion}")).await.body);
+    let page = client.get(&format!("/works/{emma}")).await;
+    let (_, rest) = page.body.split_once(&duplicate).unwrap();
+    let id = agent(rest);
+
+    let edit = format!("/agents/{id}/edit");
+    let page = client.get(&edit).await;
+    page.assert_contains(">Jane Austen</a>, 2 works");
+    // Someone with other dates isn't the same.
+    assert!(!page.body.contains("1950-"));
+    let (_, rest) = client
+        .get("/?q=other")
+        .await
+        .body
+        .split_once("/works/")
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .unwrap();
+    let other = agent(
+        &client
+            .get(&format!("/works/{}", rest.split('"').next().unwrap()))
+            .await
+            .body,
+    );
+    let merge = format!("/agents/{id}/merge");
+    for wrong in [&other, &id] {
+        let page = client.post(&merge, &[("other", wrong)]).await;
+        assert_eq!(page.status, StatusCode::CONFLICT);
+    }
+
+    let page = client.post(&merge, &[("other", &duplicate)]).await;
+    assert_eq!(page.location(), edit);
+    let page = client.get(&edit).await;
+    assert!(!page.body.contains("Possible duplicates"));
+    page.assert_contains("Merged names");
+    let page = client.get(&format!("/agents/{duplicate}")).await;
+    assert_eq!(page.location(), format!("/agents/{id}"));
+    let page = client.get(&format!("/agents/{id}")).await;
+    page.assert_contains("<p>2 works</p>");
+    let page = client.get(&format!("/works/{emma}")).await;
+    assert_eq!(page.body.matches("href=\"/agents/").count(), 1);
+
+    // The name still leads to the same person, until it is separated.
+    let (sanditon, _) = add(
+        &client,
+        &book("Sanditon", &[("contributors", "Jane Austen")]),
+    )
+    .await;
+    assert_eq!(
+        agent(&client.get(&format!("/works/{sanditon}")).await.body),
+        id
+    );
+    let separate = format!("/agents/{id}/separate");
+    let page = client.post(&separate, &[("other", &duplicate)]).await;
+    assert_eq!(page.location(), edit);
+    let page = client.post(&separate, &[("other", &duplicate)]).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
+    let (watsons, _) = add(
+        &client,
+        &book("Watsons", &[("contributors", "Jane Austen")]),
+    )
+    .await;
+    assert_eq!(
+        agent(&client.get(&format!("/works/{watsons}")).await.body),
+        duplicate
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authority_records_decide_who_is_the_same() {
+    let state = test_state(test_config()).await;
+    let client = sign_in(&state, "ada", true).await;
+    let mut ids = Vec::new();
+    for (title, person) in [
+        ("One", "Clemens, Samuel | aut | http://id.loc.gov/a/1"),
+        ("Two", "Twain, Mark | aut | https://id.loc.gov/a/1"),
+        ("Three", "Mark Twain | aut | http://id.loc.gov/a/2"),
+        ("Four", "Twain, Mark, (Author) | aut | http://viaf.org/3"),
+    ] {
+        let (work, _) = add(&client, &book(title, &[("contributors", person)])).await;
+        ids.push(agent(&client.get(&format!("/works/{work}")).await.body));
+    }
+    let page = client.get(&format!("/agents/{}/edit", ids[1])).await;
+    for (i, listed) in [(0, true), (2, false), (3, true)] {
+        let link = format!("href=\"/agents/{}\"", ids[i]);
+        assert_eq!(page.body.contains(&link), listed, "{i}");
+    }
+    // Searches still find the other name.
+    let merge = format!("/agents/{}/merge", ids[1]);
+    client.post(&merge, &[("other", &ids[0])]).await;
+    client.get("/?q=clemens").await.assert_contains(">One</a>");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -46,6 +46,10 @@ pub struct Contributor {
     /// A MARC relator code
     pub role: String,
     pub uri: String,
+    /// The name to show, such as `Jane Austen`. Only known for records from the database, and
+    /// ignored when saving them.
+    #[serde(skip)]
+    pub display_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -371,13 +375,17 @@ impl Contributor {
         label(ROLES, &self.role)
     }
 
+    pub fn display_name(&self) -> &str {
+        if self.display_name.is_empty() {
+            &self.name
+        } else {
+            &self.display_name
+        }
+    }
+
     /// The name with the dates, which identifies someone.
     pub fn heading(&self) -> String {
-        if self.dates.is_empty() {
-            self.name.clone()
-        } else {
-            format!("{}, {}", self.name, self.dates)
-        }
+        super::agents::with_dates(&self.name, &self.dates)
     }
 }
 
@@ -535,6 +543,7 @@ fn parse_contributor(line: &str) -> Result<Contributor, String> {
         dates,
         role,
         uri,
+        display_name: String::new(),
     })
 }
 

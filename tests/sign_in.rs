@@ -416,6 +416,13 @@ const MEMBER_ROUTES: &[(&str, &str)] = &[
 ];
 
 const LIBRARIAN_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/agents/00000000-0000-0000-0000-000000000000/edit"),
+    ("POST", "/agents/00000000-0000-0000-0000-000000000000/edit"),
+    ("POST", "/agents/00000000-0000-0000-0000-000000000000/merge"),
+    (
+        "POST",
+        "/agents/00000000-0000-0000-0000-000000000000/separate",
+    ),
     ("GET", "/desk"),
     ("POST", "/desk/lend"),
     ("POST", "/desk/return"),

@@ -275,7 +275,12 @@ fn metadata(stored: &store::Stored) -> Value {
     add("subject", json!(subjects));
     let mut people: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for contributor in &record.contributors {
-        let name = json!(contributor.name);
+        let shown = contributor.display_name();
+        let sorted = (shown != contributor.name).then_some(&contributor.name);
+        let name = match sorted {
+            Some(sorted) => json!({"name": shown, "sortAs": sorted}),
+            None => json!(shown),
+        };
         let (key, person) = match contributor.role.as_str() {
             "aut" | "cre" => ("author", name),
             "trl" => ("translator", name),
@@ -284,10 +289,14 @@ fn metadata(stored: &store::Stored) -> Value {
             "nrt" => ("narrator", name),
             "ctb" => ("contributor", name),
             // The rest have no key of their own.
-            _ => (
-                "contributor",
-                json!({"name": name, "role": contributor.role_label()}),
-            ),
+            _ => {
+                let role = contributor.role_label();
+                let person = match sorted {
+                    Some(sorted) => json!({"name": shown, "sortAs": sorted, "role": role}),
+                    None => json!({"name": shown, "role": role}),
+                };
+                ("contributor", person)
+            }
         };
         let others = people.entry(key).or_default();
         if !others.contains(&person) {

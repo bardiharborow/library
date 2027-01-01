@@ -336,6 +336,7 @@ fn from_open_library(edition: &Value) -> Record {
                 dates: String::new(),
                 role: "aut".to_owned(),
                 uri: String::new(),
+                display_name: String::new(),
             })
             .collect(),
         // Anyone can add these, and popular books have hundreds.

@@ -64,6 +64,14 @@ spaced out across all instances of the app to respect each service's limits. The
 came from, and lookups never replace what you typed unless you choose so. Imports skip records that
 are already in the catalogue.
 
+### People
+
+Catalogues write names as “Austen, Jane, 1775-1817”. Pages show “Jane Austen”, and add the dates if
+someone else has the same name. Names that can't be turned around safely stay as they are. Librarians
+can choose another name on the person's page, and merge duplicates there. It suggests people with
+the same authority record, or the same name unless their dates or records differ. Later imports with
+a merged name use the person it was merged into.
+
 ### Covers
 
 Each edition can have a cover. It comes from the EPUB that is added to it, from Open Library if you

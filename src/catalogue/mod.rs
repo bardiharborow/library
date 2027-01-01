@@ -1,5 +1,6 @@
 //! Bibliographic records, and how they are stored and exchanged.
 
+pub mod agents;
 pub mod language;
 pub mod marc;
 pub mod opf;

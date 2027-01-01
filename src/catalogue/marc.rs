@@ -220,6 +220,7 @@ impl<'a> Marc<'a> {
                     dates,
                     role: role.unwrap_or_else(|| default.to_owned()),
                     uri: self.uri(field),
+                    display_name: String::new(),
                 }
             })
             .collect()

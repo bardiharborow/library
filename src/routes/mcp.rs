@@ -303,7 +303,7 @@ fn people(contributors: &[Contributor]) -> Vec<Person> {
     contributors
         .iter()
         .map(|contributor| Person {
-            name: contributor.name.clone(),
+            name: contributor.display_name().to_owned(),
             role: contributor.role_label().to_owned(),
         })
         .collect()

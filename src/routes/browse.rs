@@ -7,7 +7,7 @@ use axum::{
     Extension, Router,
     extract::State,
     http::header,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::get,
 };
 use diesel::prelude::*;
@@ -21,7 +21,9 @@ use crate::{
     AppError, AppState,
     auth::User,
     catalogue::{
-        Record, language, marc,
+        Record,
+        agents::{find, with_dates},
+        language, marc,
         record::{CARRIERS, label},
         store::{self, Filter, PAGE_SIZE, Page, Stored},
     },
@@ -55,6 +57,8 @@ struct List {
     heading: String,
     /// More about the person or subject, elsewhere
     uri: String,
+    /// Where a librarian can edit the person
+    edit: Option<String>,
     query: String,
     page: Page,
     number: i64,
@@ -80,6 +84,7 @@ impl List {
             user: Some(user),
             heading,
             uri,
+            edit: None,
             query,
             page,
             number,
@@ -123,16 +128,20 @@ async fn agent(
     Query(search): Query<Search>,
 ) -> Result<Response, AppError> {
     let mut conn = deadline.connection(&state).await?;
-    let (id, name, uri) = agents::table
-        .filter(agents::uuid.eq(uuid))
-        .select((agents::id, agents::name, agents::uri))
-        .first(&mut conn)
-        .await
-        .optional()?
-        .ok_or(AppError::NotFound)?;
+    let agent = find(&mut conn, uuid).await?;
+    if agent.uuid != uuid {
+        return Ok(Redirect::to(&format!("/agents/{}", agent.uuid)).into_response());
+    }
     let number = search.page.unwrap_or(1).max(1);
-    let page = store::list(&mut conn, &Filter::Agent(id), number).await?;
-    pages::render(&List::new(user, name, uri, String::new(), page, number))
+    let page = store::list(&mut conn, &Filter::Agent(agent.id), number).await?;
+    let edit = user
+        .librarian
+        .then(|| format!("/agents/{}/edit", agent.uuid));
+    let title = agent.title();
+    pages::render(&List {
+        edit,
+        ..List::new(user, title, agent.uri, String::new(), page, number)
+    })
 }
 
 async fn subject(
@@ -299,29 +308,33 @@ async fn contributor_links(
         .order(contributions::id)
         .select((
             agents::uuid,
-            agents::name,
-            agents::short_name,
+            agents::display_name,
+            agents::dates,
             contributions::role,
         ))
         .load(conn)
         .await?;
     // Only people who share a name need their dates.
-    let names: Vec<&String> = rows.iter().map(|(_, _, short, _)| short).collect();
+    let names: Vec<&String> = rows.iter().map(|(_, name, ..)| name).collect();
     let shared: Vec<String> = agents::table
-        .filter(agents::short_name.eq_any(names))
-        .group_by(agents::short_name)
+        .filter(agents::display_name.eq_any(names))
+        // Leaves out duplicates, and names that are no longer used.
+        .filter(diesel::dsl::exists(
+            contributions::table.filter(contributions::agent_id.eq(agents::id)),
+        ))
+        .group_by(agents::display_name)
         .having(diesel::dsl::count_star().gt(1))
-        .select(agents::short_name)
+        .select(agents::display_name)
         .load(conn)
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(uuid, heading, short, role)| Link {
+        .map(|(uuid, name, dates, role)| Link {
             uuid,
-            name: if shared.contains(&short) {
-                heading
+            name: if shared.contains(&name) {
+                with_dates(&name, &dates)
             } else {
-                short
+                name
             },
             note: label(ROLES, &role).to_owned(),
         })

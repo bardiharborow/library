@@ -509,7 +509,7 @@ async fn apps_can_browse_and_download() {
         serde_json::json!({
             "@type": "http://schema.org/Book",
             "title": "Emma",
-            "author": ["Austen, Jane"],
+            "author": [{"name": "Jane Austen", "sortAs": "Austen, Jane"}],
             "identifier": "urn:isbn:9780141439518",
             "language": "en",
         })
@@ -672,12 +672,12 @@ async fn feeds_describe_books_and_put_the_best_match_first() {
             "@type": "http://schema.org/Book",
             "title": "Emma emma",
             "published": "2003-05-06",
-            "author": ["Pen, Pat", "Maker, Mo"],
-            "translator": ["Word, Wil"],
-            "editor": ["Red, Ed"],
-            "illustrator": ["Ink, Ian"],
-            "narrator": ["Voice, Vi"],
-            "contributor": ["Help, Hal", {"name": "Tune, Tom", "role": "composer"}],
+            "author": [{"name": "Pat Pen", "sortAs": "Pen, Pat"}, {"name": "Mo Maker", "sortAs": "Maker, Mo"}],
+            "translator": [{"name": "Wil Word", "sortAs": "Word, Wil"}],
+            "editor": [{"name": "Ed Red", "sortAs": "Red, Ed"}],
+            "illustrator": [{"name": "Ian Ink", "sortAs": "Ink, Ian"}],
+            "narrator": [{"name": "Vi Voice", "sortAs": "Voice, Vi"}],
+            "contributor": [{"name": "Hal Help", "sortAs": "Help, Hal"}, {"name": "Tom Tune", "sortAs": "Tune, Tom", "role": "composer"}],
         })
     );
     // Only full dates are allowed.

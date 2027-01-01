@@ -9,6 +9,9 @@ diesel::table! {
         uuid -> Uuid,
         dates -> Text,
         short_name -> Text,
+        preferred_name -> Text,
+        merged_into -> Nullable<Int8>,
+        display_name -> Text,
     }
 }
 

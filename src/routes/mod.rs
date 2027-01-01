@@ -1,4 +1,5 @@
 mod account;
+mod agents;
 mod browse;
 mod covers;
 mod desk;
@@ -61,6 +62,7 @@ pub fn router(state: AppState) -> Router {
         .merge(files::members())
         .route_layer(from_fn_with_state(state.clone(), auth::require_member));
     let librarians = Router::new()
+        .merge(agents::router())
         .merge(covers::librarians())
         .merge(desk::router())
         .merge(edit::router())

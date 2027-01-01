@@ -3,7 +3,7 @@
 {% block main %}
 <h1>{% if instance.is_some() %}Look up{% else if work.is_some() %}Look up another edition{% else %}Add to the library{% endif %}</h1>
 {% if !title.is_empty() %}<p>{{ title }}</p>{% endif %}
-<p>This asks the Library of Congress and Open Library. You choose what to keep.</p>
+<p>This asks the Library of Congress, Open Library and Wikidata. You choose what to keep.</p>
 <form method="post" action="/lookup{% if let Some(uuid) = instance %}?instance={{ uuid }}{% else if let Some(uuid) = work %}?work={{ uuid }}{% endif %}">
   <div class="field">
     <label for="by">Search by</label>

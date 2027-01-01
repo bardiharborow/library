@@ -11,7 +11,7 @@ use std::{
 use app::{
     AppState, jobs,
     schema::{covers as covers_table, jobs as jobs_table, source_records},
-    sources::{Library, OpenLibrary},
+    sources::{Library, OpenLibrary, Wikidata},
 };
 use axum::{
     Router,
@@ -282,11 +282,12 @@ async fn bad_imports_change_nothing() {
     page.assert_contains("This failed: ");
 }
 
-/// Stands in for both metadata sources, and remembers what it was asked.
+/// Stands in for all metadata sources, and remembers what it was asked.
 #[derive(Clone, Default)]
 struct Catalogues {
     requests: Arc<Mutex<Vec<String>>>,
     loc_is_down: bool,
+    wikidata_is_busy: bool,
 }
 
 async fn answer(
@@ -308,9 +309,33 @@ async fn answer(
             return (StatusCode::OK, books.to_string());
         }
         "/search.json" => include_str!("data/openlibrary-search.json"),
+        "/w/api.php" if stub.wikidata_is_busy => r#"{"error": {"code": "ratelimited"}}"#,
+        "/w/api.php" if uri.query().unwrap().contains("list=search") => {
+            r#"{"query": {"search": [{"ns": 0, "title": "Q63565749"}]}}"#
+        }
+        "/w/api.php" => return (StatusCode::OK, wikidata_items(&uri)),
         _ => return (StatusCode::NOT_FOUND, String::new()),
     };
     (StatusCode::OK, body.to_owned())
+}
+
+/// Only answers with what was asked for, like the real one.
+fn wikidata_items(uri: &axum::http::Uri) -> String {
+    let parameters: HashMap<String, String> =
+        url::form_urlencoded::parse(uri.query().unwrap().as_bytes())
+            .into_owned()
+            .collect();
+    let all: serde_json::Value =
+        serde_json::from_str(include_str!("data/wikidata-entities.json")).unwrap();
+    let mut items = serde_json::Map::new();
+    for id in parameters["ids"].split('|') {
+        let mut item = serde_json::json!({ "id": id });
+        for part in parameters["props"].split('|') {
+            item[part] = all["entities"][id][part].clone();
+        }
+        items.insert(id.to_owned(), item);
+    }
+    serde_json::json!({ "entities": items }).to_string()
 }
 
 async fn with_catalogues(stub: &Catalogues) -> AppState {
@@ -338,6 +363,10 @@ async fn with_catalogues(stub: &Catalogues) -> AppState {
             covers: url.parse().unwrap(),
             interval,
         }),
+        Box::new(Wikidata {
+            url: format!("{url}/w/api.php").parse().unwrap(),
+            interval,
+        }),
     ]);
     state
 }
@@ -359,7 +388,7 @@ async fn a_title_can_match_several_books() {
     page.assert_contains(&format!("href=\"{job}?match=0\""));
     page.assert_contains(&format!("href=\"{job}?match=1\""));
 
-    // Here both sources describe the same book, so both are used.
+    // Here all sources describe the same book, so all are used.
     let page = client.get(&format!("{job}?match=1")).await;
     page.assert_contains("Library of Congress, Open Library");
 
@@ -393,13 +422,15 @@ async fn values_are_picked_from_several_sources() {
     page.assert_contains("Library of Congress");
     page.assert_contains("Pride and prejudice");
     page.assert_contains("Pride and Prejudice");
-    // Both have the same value here.
+    // They have the same value here.
     page.assert_contains("Library of Congress, Open Library");
+    page.assert_contains("Penguin Classics");
 
     let picks = [
         ("title", "1"),
         ("contributors", "0"),
         ("identifiers", "0"),
+        ("subjects", "2"),
         ("lcc", "none"),
     ];
     let page = client.post(&format!("{job}/apply"), &picks).await;
@@ -413,6 +444,8 @@ async fn values_are_picked_from_several_sources() {
     let page = client.get(&format!("/instances/{instance}/edit")).await;
     page.assert_contains("From: Open Library");
     page.assert_contains("From: Library of Congress");
+    page.assert_contains("From: Wikidata");
+    page.assert_contains("novel of manners | wikidata | http://www.wikidata.org/entity/Q538812");
 
     let page = client.post(&format!("{job}/apply"), &picks).await;
     assert_eq!(page.status, StatusCode::CONFLICT);
@@ -423,7 +456,8 @@ async fn values_are_picked_from_several_sources() {
 
     // The same question isn't asked twice.
     let count = stub.requests.lock().unwrap().len();
-    assert_eq!(count, 2);
+    // One each, and for Wikidata the search, the edition, its work, names and details.
+    assert_eq!(count, 7);
     look_up(&client, &state, "/lookup", "isbn", "9780141439518").await;
     assert_eq!(stub.requests.lock().unwrap().len(), count);
 }
@@ -470,7 +504,8 @@ async fn one_source_can_be_down() {
     let state = with_catalogues(&stub).await;
     let client = sign_in(&state, "ada", true).await;
     let job = look_up(&client, &state, "/lookup", "title", "moby \"dick\"").await;
-    let page = client.get(&job).await;
+    // Two others found something, so this is after choosing one.
+    let page = client.get(&format!("{job}?match=0")).await;
     page.assert_contains("Library of Congress couldn’t be reached");
     page.assert_contains("Pride and Prejudice");
     let requests = stub.requests.lock().unwrap().clone();
@@ -479,7 +514,22 @@ async fn one_source_can_be_down() {
     assert!(requests[2].contains("bibkeys=OLID%3AOL58723483M%2COLID%3AOL28062155M"));
     // Failures aren't remembered.
     look_up(&client, &state, "/lookup", "title", "moby \"dick\"").await;
-    assert_eq!(stub.requests.lock().unwrap().len(), 4);
+    assert_eq!(stub.requests.lock().unwrap().len(), requests.len() + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn errors_in_an_answer_are_noticed() {
+    let stub = Catalogues {
+        wikidata_is_busy: true,
+        ..Catalogues::default()
+    };
+    let state = with_catalogues(&stub).await;
+    let client = sign_in(&state, "ada", true).await;
+    let job = look_up(&client, &state, "/lookup", "isbn", "9780141439518").await;
+    let page = client.get(&job).await;
+    page.assert_contains("Wikidata couldn’t be reached");
+    page.assert_contains("ratelimited");
+    page.assert_contains("Pride and Prejudice");
 }
 
 #[tokio::test(flavor = "multi_thread")]

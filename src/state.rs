@@ -8,7 +8,7 @@ use crate::{
     db::Pool,
     files::Files,
     oidc::Oidc,
-    sources::{Library, MetadataSource, OpenLibrary},
+    sources::{Library, MetadataSource, OpenLibrary, Wikidata},
 };
 
 /// Shared by all handlers and cloned per request, so keep fields cheap to clone.
@@ -40,6 +40,7 @@ impl AppState {
             sources: Arc::new([
                 Box::new(Library::new()?),
                 Box::new(OpenLibrary::new(config.metadata_contact.is_some())?),
+                Box::new(Wikidata::new(config.metadata_contact.is_some())?),
             ]),
             files: config.bucket.as_ref().map(Files::from_config).transpose()?,
             new_job: Arc::default(),

@@ -4,7 +4,7 @@ A self-hosted library catalogue for physical and digital books, built with
 [axum](https://docs.rs/axum), [Diesel](https://diesel.rs) and Postgres.
 
 - People sign in through your own OpenID Connect provider.
-- Descriptions come from the Library of Congress, Open Library, MARCXML files and the EPUBs
+- Descriptions come from the Library of Congress, Open Library, Wikidata, MARCXML files and the EPUBs
   themselves. You choose what to keep, field by field.
 - Physical copies can be lent, returned, renewed and put on hold.
 - Digital files stay in an S3 bucket. Uploads and downloads go straight to it, not through the app.
@@ -58,11 +58,17 @@ items (copies) or digital files. Other standards are used where they fit:
 | Languages | ISO 639-2 |
 | Subjects and classes | Any scheme, such as LCSH, with LCC and DDC |
 
-Lookups ask the Library of Congress ([SRU](https://www.loc.gov/standards/sru/)) and
-[Open Library](https://openlibrary.org/developers/api). Answers are kept in Postgres, and requests are
+Lookups ask the Library of Congress ([SRU](https://www.loc.gov/standards/sru/)),
+[Open Library](https://openlibrary.org/developers/api) and
+[Wikidata](https://www.wikidata.org/wiki/Wikidata:Data_access). Answers are kept in Postgres, and requests are
 spaced out across all instances of the app to respect each service's limits. The catalogue remembers where each value
 came from, and lookups never replace what you typed unless you choose so. Imports skip records that
 are already in the catalogue.
+
+Wikidata has few editions, so it often finds nothing by ISBN or LCCN, but it knows many works by title.
+For a work without an edition, it only fills in what all editions share, such as the author and
+subjects. It needs several requests for each lookup, and allows 10 a minute, or 200 if you set
+`METADATA_CONTACT`. Without that, lookups can take half a minute longer.
 
 ### People
 
@@ -327,7 +333,7 @@ In development, these can also go in `.env`.
 | `LOAN_DAYS` | `21` | |
 | `MAX_RENEWALS` | `2` | |
 | `PICKUP_DAYS` | `7` | How long a copy is set aside for someone |
-| `METADATA_CONTACT` | Unset | An email address or URL, sent to Open Library, which then allows more requests |
+| `METADATA_CONTACT` | Unset | An email address or URL, sent with lookups. Open Library and Wikidata then allow more requests |
 | `S3_BUCKET` | Unset | Turns on digital files. See [Digital files](#digital-files) |
 | `S3_PREFIX` | Unset | Only use files under this path |
 | `AWS_*` | | Read if `S3_BUCKET` is set. `AWS_ALLOW_HTTP=true` allows an endpoint without TLS |

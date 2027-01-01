@@ -436,6 +436,16 @@ fn isbn13_check(digits: impl Iterator<Item = u32>) -> u32 {
     (10 - sum % 10) % 10
 }
 
+/// The last character of the 10-digit form, from the nine digits before it.
+pub fn isbn10_check(body: &str) -> String {
+    let digits = body.chars().filter_map(|c| c.to_digit(10));
+    let sum: u32 = digits.zip((2..=10).rev()).map(|(d, w)| d * w).sum();
+    match (11 - sum % 11) % 11 {
+        10 => "X".to_owned(),
+        check => check.to_string(),
+    }
+}
+
 /// Normalises an LCCN as described at <https://www.loc.gov/marc/lccn-namespace.html>.
 pub fn normalize_lccn(text: &str) -> Option<String> {
     let text: String = text.split('/').next()?.split_whitespace().collect();
@@ -661,6 +671,13 @@ pub(crate) mod tests {
             ("97801414395é", None),
         ] {
             assert_eq!(normalize_isbn(text).as_deref(), isbn, "{text}");
+        }
+    }
+
+    #[test]
+    fn short_isbns_end_with_a_check_digit() {
+        for (body, check) in [("014143951", "3"), ("080442957", "X"), ("000000000", "0")] {
+            assert_eq!(isbn10_check(body), check);
         }
     }
 

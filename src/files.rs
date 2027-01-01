@@ -1,4 +1,5 @@
-//! Digital files in an S3 bucket. The app only reads them: browsers send uploads straight to the bucket.
+//! Digital files in an S3 bucket. The app reads and deletes them, but browsers send uploads straight
+//! to the bucket.
 
 use std::{
     collections::HashMap,
@@ -32,7 +33,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    AppState,
+    AppError, AppState,
     catalogue::{Candidate, opf, store},
     config::BucketConfig,
     covers,
@@ -92,6 +93,8 @@ impl Files {
     pub fn from_config(config: &BucketConfig) -> anyhow::Result<Self> {
         let bucket = AmazonS3Builder::from_env()
             .with_bucket_name(&config.name)
+            // Only one file is deleted at a time, and not every service supports more.
+            .with_disable_bulk_delete(true)
             .build()
             .context("invalid S3 settings")?;
         let bucket = Arc::new(bucket);
@@ -119,6 +122,23 @@ impl Files {
             .signer
             .signed_url_opts(Method::GET, &path, LINK_LIFETIME, &options)
             .await?)
+    }
+
+    /// Deletes a file from the bucket. It's no error if it is already gone.
+    pub async fn delete(&self, key: &str) -> Result<(), AppError> {
+        let path = Path::parse(key).context("invalid object key")?;
+        match self.store.delete(&path).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(error @ object_store::Error::PermissionDenied { .. }) => {
+                tracing::warn!("the bucket refused to delete {key}: {error}");
+                Err(AppError::Conflict(
+                    "The bucket doesn't let the library delete files.".to_owned(),
+                ))
+            }
+            Err(error) => Err(anyhow::Error::new(error)
+                .context("failed to delete a file from the bucket")
+                .into()),
+        }
     }
 
     /// Returns a form that anyone can use for a while. Afterwards, the bucket sends the browser to

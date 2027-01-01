@@ -166,6 +166,27 @@ async fn editions_share_a_work() {
         .await
         .assert_contains("Nothing matches");
 
+    // Deleting the work deletes every edition that is left.
+    let form = [("publisher", "Virago")];
+    client
+        .post(&format!("/instances/new?work={work}"), &form)
+        .await;
+    let (other, _) = add(&client, &book("Persuasion", &[])).await;
+    let path = format!("/works/{work}/delete");
+    let page = client.get(&format!("/works/{work}")).await;
+    page.assert_contains(&format!("action=\"{path}\""));
+    let member = sign_in(&state, "bob", false).await;
+    let page = member.get(&format!("/works/{work}")).await;
+    assert!(!page.body.contains("/delete"));
+    assert_eq!(client.post(&path, &[]).await.location(), "/");
+    let page = client.get(&format!("/works/{work}")).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
+    let page = client.post(&path, &[]).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
+    let page = client.get("/").await;
+    page.assert_contains(&other.to_string());
+    assert!(!page.body.contains("Emma"));
+
     let page = client
         .post(
             "/instances/new?work=00000000-0000-0000-0000-000000000000",

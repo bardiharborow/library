@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post},
 };
 use diesel::prelude::*;
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -39,6 +39,7 @@ pub fn librarians() -> Router<AppState> {
         .route("/files/{id}/attach", post(attach))
         .route("/files/{id}/create", post(create))
         .route("/files/{id}/ignore", post(ignore))
+        .route("/files/{id}/delete", get(confirm_delete).post(delete))
 }
 
 pub async fn download(
@@ -327,4 +328,81 @@ async fn ignore(
         .execute(&mut conn)
         .await?;
     Ok(Redirect::to("/files").into_response())
+}
+
+#[derive(Template)]
+#[template(path = "delete_file.html")]
+struct DeletePage {
+    user: Option<User>,
+    uuid: Uuid,
+    key: String,
+    size: String,
+    /// The UUID and title of the work that the file belongs to
+    work: Option<(Uuid, String)>,
+    back: String,
+}
+
+async fn confirm_delete(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    user: User,
+    Path(uuid): Path<Uuid>,
+) -> Result<Response, AppError> {
+    if state.files.is_none() {
+        return Err(no_bucket());
+    }
+    let mut conn = deadline.connection(&state).await?;
+    let (key, size, work) = find(&mut conn, uuid).await?;
+    pages::render(&DeletePage {
+        user: Some(user),
+        uuid,
+        key,
+        size: format_size(size),
+        back: page_with(work.as_ref()),
+        work,
+    })
+}
+
+async fn delete(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    _: User,
+    Path(uuid): Path<Uuid>,
+) -> Result<Response, AppError> {
+    let bucket = state.files.as_ref().ok_or_else(no_bucket)?;
+    let (key, _, work) = {
+        let mut conn = deadline.connection(&state).await?;
+        find(&mut conn, uuid).await?
+    };
+    // First, because a scan would find the file again if only its row were deleted.
+    bucket.delete(&key).await?;
+    let mut conn = deadline.connection(&state).await?;
+    diesel::delete(digital_files::table.filter(digital_files::uuid.eq(uuid)))
+        .execute(&mut conn)
+        .await?;
+    Ok(Redirect::to(&page_with(work.as_ref())).into_response())
+}
+
+/// Returns a file's key and size, and the UUID and title of its work.
+async fn find(
+    conn: &mut AsyncPgConnection,
+    uuid: Uuid,
+) -> Result<(String, i64, Option<(Uuid, String)>), AppError> {
+    digital_files::table
+        .left_join(instances::table.inner_join(works::table))
+        .filter(digital_files::uuid.eq(uuid))
+        .select((
+            digital_files::object_key,
+            digital_files::size,
+            (works::uuid, works::title).nullable(),
+        ))
+        .first(conn)
+        .await
+        .optional()?
+        .ok_or(AppError::NotFound)
+}
+
+/// The page that lists a file.
+fn page_with(work: Option<&(Uuid, String)>) -> String {
+    work.map_or_else(|| "/files".to_owned(), |(uuid, _)| format!("/works/{uuid}"))
 }

@@ -75,6 +75,14 @@ pixels, usually well under 200 kB. Covers from Open Library are downloaded in th
 
 EPUBs that were found before the app had covers are read again at the next scan.
 
+### Deleting
+
+Librarians can delete a work on its page, and an edition or a copy on the page where it is edited.
+This can't be undone. Works and editions can only be deleted once they have no copies, and a copy
+only while it isn't on loan. Deleting a copy deletes its past loans too, so mark copies that the
+library once had as withdrawn instead. An edition's digital files stay in the bucket, and wait for
+review under "Files". People and subjects aren't deleted, but are no longer shown if no work has them.
+
 ### Sources
 
 To add a source, implement `MetadataSource` in `src/sources.rs`, and list it in `src/state.rs`.
@@ -93,7 +101,7 @@ There are no fines and no reminders.
 
 Set `S3_BUCKET`, and the usual `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION`. For other
 S3-compatible services, also set `AWS_ENDPOINT_URL`. The app needs `s3:ListBucket` and
-`s3:GetObject`, and `s3:PutObject` for uploads.
+`s3:GetObject`, `s3:PutObject` for uploads, and `s3:DeleteObject` for deleting files.
 
 Librarians can upload files of up to 5 GB under "Files". The app signs a form, and the browser sends it
 to the bucket, which then sends the browser back to start a scan. The bucket needs no CORS settings, but
@@ -109,6 +117,9 @@ adds the file too if the browser never came back.
 Files are also found when a librarian starts a scan. EPUB, PDF and other e-book and audiobook formats are
 listed. An EPUB with the ISBN of one instance is added to it, and others wait for review under "Files".
 Files that are gone from the bucket are hidden, not deleted from the catalogue.
+
+Librarians can delete a file from its work's page or from "Files". This deletes it from the bucket too, or
+the next scan would find it again. To keep it there, choose "Ignore" under "Files" instead.
 
 Downloads redirect to a signed link that works for 5 minutes, so browsers must be able to reach the
 endpoint. Every member can download every file, and nothing limits copying.

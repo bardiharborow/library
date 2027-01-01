@@ -259,6 +259,57 @@ async fn copies_move_on_when_plans_change() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn copies_are_deleted_with_their_past_loans() {
+    let state = test_state(test_config()).await;
+    let ada = sign_in(&state, "ada", false).await.id;
+    let bob = sign_in(&state, "bob", false).await.id;
+    let config = &state.config;
+    let conn = &mut *state.db.get().await.unwrap();
+    let emma = stock(conn, &state, &["1", "2"]).await;
+    let ids: Vec<i64> = items::table
+        .filter(items::instance_id.eq(emma))
+        .order(items::id)
+        .select(items::id)
+        .load(conn)
+        .await
+        .unwrap();
+
+    attempt!(conn, lend(config, "1", ada, TODAY)).unwrap();
+    attempt!(conn, lend(config, "2", ada, TODAY)).unwrap();
+    refused(
+        attempt!(conn, delete_item(config, ids[0], TODAY)),
+        "on loan",
+    );
+    attempt!(conn, give_back(config, "1", TODAY)).unwrap();
+    attempt!(conn, place_hold(config, emma, bob, TODAY)).unwrap();
+    attempt!(conn, give_back(config, "2", TODAY)).unwrap();
+    assert_eq!(queue(conn).await, [(bob, Some("1".to_owned()))]);
+
+    // The hold moves to the other copy, whose own past loan is kept.
+    let instance = attempt!(conn, delete_item(config, ids[0], TODAY)).unwrap();
+    assert_eq!(instance, emma);
+    assert_eq!(queue(conn).await, [(bob, Some("2".to_owned()))]);
+    let left: Vec<i64> = loans::table
+        .filter(loans::user_id.eq(ada))
+        .select(loans::item_id)
+        .load(conn)
+        .await
+        .unwrap();
+    assert_eq!(left, [ids[1]]);
+    assert!(matches!(
+        attempt!(conn, delete_item(config, ids[0], TODAY)),
+        Err(AppError::NotFound)
+    ));
+
+    // Without any copies, the hold waits, until the edition is deleted.
+    refused(store::delete(conn, emma).await, "This edition has copies");
+    attempt!(conn, delete_item(config, ids[1], TODAY)).unwrap();
+    assert_eq!(queue(conn).await, [(bob, None)]);
+    store::delete(conn, emma).await.unwrap();
+    assert_eq!(queue(conn).await, []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn details_of_copies_are_checked() {
     let state = test_state(test_config()).await;
     let ada = sign_in(&state, "ada", false).await.id;
@@ -446,4 +497,20 @@ async fn the_pages_work_together() {
     let page = librarian.post("/desk/return", &[("barcode", "42")]).await;
     page.assert_contains("Returned “Emma”.");
     page.assert_contains("Nothing is on loan.");
+
+    // The work can only go once its copies have.
+    let page = librarian.post(&format!("{work}/delete"), &[]).await;
+    assert_eq!(page.status, StatusCode::CONFLICT);
+    page.assert_contains("This work has copies");
+    let page = librarian.get(&work).await;
+    let (_, rest) = page.body.split_once("href=\"/items/").unwrap();
+    let copy = format!("/items/{}", rest.split('/').next().unwrap());
+    let page = librarian.get(&format!("{copy}/edit")).await;
+    page.assert_contains(&format!("action=\"{copy}/delete\""));
+    let page = librarian.post(&format!("{copy}/delete"), &[]).await;
+    assert_eq!(page.location(), work);
+    assert!(!librarian.get(&work).await.body.contains("PR4034"));
+    let page = librarian.post(&format!("{work}/delete"), &[]).await;
+    assert_eq!(page.location(), "/");
+    assert_eq!(librarian.get(&work).await.status, StatusCode::NOT_FOUND);
 }

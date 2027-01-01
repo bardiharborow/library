@@ -11,4 +11,11 @@
     <select id="status" name="status">{% for (code, label) in statuses %}<option value="{{ code }}" {% if *code == status %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
   <button>Save</button>
 </form>
+{% if let Some(uuid) = item %}
+<details>
+  <summary>Delete this copy</summary>
+  <p>This can’t be undone, and deletes the record of its past loans too. If the library once had this copy, mark it as withdrawn instead.</p>
+  <form method="post" action="/items/{{ uuid }}/delete"><button class="danger">Delete</button></form>
+</details>
+{% endif %}
 {% endblock %}

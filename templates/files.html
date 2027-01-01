@@ -14,6 +14,7 @@
     {% if !f.title.is_empty() %}<form method="post" action="/files/{{ f.uuid }}/create"><button>Add as a new work</button></form>{% endif %}
     <form method="post" action="/files/{{ f.uuid }}/attach" class="inline"><label for="instance-{{ f.uuid }}">Edition number</label><input id="instance-{{ f.uuid }}" name="instance" inputmode="numeric" required autocomplete="off"><button>Attach</button></form>
     <form method="post" action="/files/{{ f.uuid }}/ignore"><button class="quiet">Ignore</button></form>
+    <a href="/files/{{ f.uuid }}/delete">Delete</a>
   </div>
 </article>
 {% endfor %}

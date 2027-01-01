@@ -31,7 +31,7 @@
   </dl>
   {% if !edition.files.is_empty() %}
   <h4>Download</h4>
-  <ul>{% for f in edition.files %}<li><a href="/files/{{ f.uuid }}">{{ f.format }}, {{ f.size }}</a></li>{% endfor %}</ul>
+  <ul>{% for f in edition.files %}<li><a href="/files/{{ f.uuid }}">{{ f.format }}, {{ f.size }}</a>{% if librarian && has_bucket %} (<a href="/files/{{ f.uuid }}/delete" aria-label="Delete {{ f.format }} ({{ f.size }})">delete</a>){% endif %}</li>{% endfor %}</ul>
   {% endif %}
   {% if !edition.copies.is_empty() %}
   <h4>Copies</h4>
@@ -57,5 +57,10 @@
 {% endfor %}
 {% if librarian %}
 <p class="actions"><a href="/lookup?work={{ uuid }}">Look up another edition</a> <a href="/instances/new?work={{ uuid }}">Add another edition by hand</a></p>
+<details>
+  <summary>Delete this work</summary>
+  <p>This can’t be undone. All its editions are deleted too. Copies must be deleted first. Holds are canceled. Digital files stay in the bucket, and wait for review under “Files”.</p>
+  <form method="post" action="/works/{{ uuid }}/delete"><button class="danger">Delete</button></form>
+</details>
 {% endif %}
 {% endblock %}

@@ -13,7 +13,7 @@ use super::{Candidate, Contributor, Field, Identifier, Record, Subject, record};
 use crate::{
     AppError,
     schema::{
-        agents, contributions, covers, identifiers, instances, source_records, subjects,
+        agents, contributions, covers, identifiers, instances, items, source_records, subjects,
         work_subjects, works,
     },
 };
@@ -385,23 +385,13 @@ pub async fn matching(conn: &mut AsyncPgConnection, record: &Record) -> Result<V
 
 /// Deletes an instance, and its work if that was the only one.
 pub async fn delete(conn: &mut AsyncPgConnection, instance_id: i64) -> Result<(), AppError> {
-    use crate::schema::items;
-
     let stored = load(conn, instance_id, true).await?;
-    let copies: i64 = items::table
-        .filter(items::instance_id.eq(instance_id))
-        .count()
-        .get_result(conn)
-        .await?;
-    if copies > 0 {
+    if !delete_instances(conn, &[instance_id]).await? {
         return Err(AppError::Conflict(
-            "This edition has copies, so it can't be deleted. Mark them as withdrawn instead."
+            "This edition has copies. Delete them first, or mark them as withdrawn instead."
                 .to_owned(),
         ));
     }
-    diesel::delete(instances::table.find(instance_id))
-        .execute(conn)
-        .await?;
     let others: i64 = instances::table
         .filter(instances::work_id.eq(stored.work_id))
         .count()
@@ -414,6 +404,50 @@ pub async fn delete(conn: &mut AsyncPgConnection, instance_id: i64) -> Result<()
         .execute(conn)
         .await?;
     Ok(())
+}
+
+/// Deletes a work and all its instances.
+pub async fn delete_work(conn: &mut AsyncPgConnection, work_id: i64) -> Result<(), AppError> {
+    lock_work(conn, work_id).await?;
+    let ids: Vec<i64> = instances::table
+        .filter(instances::work_id.eq(work_id))
+        .select(instances::id)
+        .load(conn)
+        .await?;
+    if !delete_instances(conn, &ids).await? {
+        return Err(AppError::Conflict(
+            "This work has copies. Delete them first, or mark them as withdrawn instead."
+                .to_owned(),
+        ));
+    }
+    diesel::delete(works::table.find(work_id))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Does nothing and returns false if there are copies, which may be on loan. Lock the work first.
+async fn delete_instances(conn: &mut AsyncPgConnection, ids: &[i64]) -> Result<bool, AppError> {
+    // Otherwise, a copy could be added after they are counted. See `circulation`.
+    instances::table
+        .filter(instances::id.eq_any(ids))
+        .order(instances::id)
+        .select(instances::id)
+        .for_update()
+        .load::<i64>(conn)
+        .await?;
+    let copies: i64 = items::table
+        .filter(items::instance_id.eq_any(ids))
+        .count()
+        .get_result(conn)
+        .await?;
+    if copies > 0 {
+        return Ok(false);
+    }
+    diesel::delete(instances::table.filter(instances::id.eq_any(ids)))
+        .execute(conn)
+        .await?;
+    Ok(true)
 }
 
 async fn lock_work(conn: &mut AsyncPgConnection, id: i64) -> Result<(), AppError> {

@@ -110,6 +110,27 @@ pub async fn change_item(
     Ok(item.instance_id)
 }
 
+/// Deletes a copy and its past loans. Returns its instance's ID.
+pub async fn delete_item(
+    conn: &mut AsyncPgConnection,
+    config: &Config,
+    id: i64,
+    today: Date,
+) -> Result<i64, AppError> {
+    let item = lock_item(conn, id).await?;
+    if open_loan(conn, id).await?.is_some() {
+        return refuse("This copy is on loan. Return it before deleting it.");
+    }
+    release(conn, id).await?;
+    diesel::delete(loans::table.filter(loans::item_id.eq(id)))
+        .execute(conn)
+        .await?;
+    diesel::delete(items::table.find(id)).execute(conn).await?;
+    // Whoever it was set aside for may be able to have another copy.
+    allocate(conn, config, item.instance_id, today).await?;
+    Ok(item.instance_id)
+}
+
 fn check(details: &ItemDetails) -> Result<(), AppError> {
     if details.barcode.is_empty() {
         return Err(AppError::Validation("Enter a barcode.".to_owned()));
@@ -455,12 +476,14 @@ async fn lock_item(conn: &mut AsyncPgConnection, id: i64) -> Result<Item, AppErr
         .optional()?
         .ok_or(AppError::NotFound)?;
     lock(conn, instance_id).await?;
-    // Only now, because it may have changed before the lock.
-    Ok(items::table
+    // Only now, because it may have changed or been deleted before the lock.
+    items::table
         .find(id)
         .select(Item::as_select())
         .first(conn)
-        .await?)
+        .await
+        .optional()?
+        .ok_or(AppError::NotFound)
 }
 
 pub fn describe(status: &str) -> &str {

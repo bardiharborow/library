@@ -35,8 +35,10 @@ pub fn router() -> Router<AppState> {
         .route("/instances/new", get(new).post(create))
         .route("/instances/{id}/edit", get(edit).post(update))
         .route("/instances/{id}/delete", post(delete))
+        .route("/works/{id}/delete", post(delete_work))
         .route("/instances/{id}/items", get(new_item).post(add_item))
         .route("/items/{id}/edit", get(edit_item).post(change_item))
+        .route("/items/{id}/delete", post(delete_item))
 }
 
 type Values = HashMap<String, String>;
@@ -275,12 +277,27 @@ async fn delete(
     Ok(Redirect::to("/").into_response())
 }
 
+async fn delete_work(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    _: User,
+    Path(uuid): Path<Uuid>,
+) -> Result<Response, AppError> {
+    let mut conn = deadline.connection(&state).await?;
+    let id = Table::Works.id(&mut conn, uuid).await?;
+    conn.transaction(async |conn| store::delete_work(conn, id).await)
+        .await?;
+    Ok(Redirect::to("/").into_response())
+}
+
 #[derive(Template)]
 #[template(path = "item.html")]
 struct ItemPage {
     user: Option<User>,
     heading: &'static str,
     action: String,
+    /// The copy that can be deleted
+    item: Option<Uuid>,
     title: String,
     barcode: String,
     call_number: String,
@@ -321,6 +338,7 @@ async fn new_item(
         user: Some(user),
         heading: "Add a copy",
         action: format!("/instances/{uuid}/items"),
+        item: None,
         title: record.title,
         barcode: String::new(),
         call_number: if record.lcc.is_empty() {
@@ -373,6 +391,7 @@ async fn edit_item(
         user: Some(user),
         heading: "Edit a copy",
         action: format!("/items/{uuid}/edit"),
+        item: Some(uuid),
         title,
         barcode: item.barcode,
         call_number: item.call_number,
@@ -395,6 +414,22 @@ async fn change_item(
     let instance_id = conn
         .transaction(async |conn| {
             circulation::change_item(conn, &state.config, id, &details, circulation::today()).await
+        })
+        .await?;
+    to_work(&mut conn, instance_id).await
+}
+
+async fn delete_item(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<Deadline>,
+    _: User,
+    Path(uuid): Path<Uuid>,
+) -> Result<Response, AppError> {
+    let mut conn = deadline.connection(&state).await?;
+    let id = Table::Items.id(&mut conn, uuid).await?;
+    let instance_id = conn
+        .transaction(async |conn| {
+            circulation::delete_item(conn, &state.config, id, circulation::today()).await
         })
         .await?;
     to_work(&mut conn, instance_id).await

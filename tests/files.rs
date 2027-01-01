@@ -203,6 +203,90 @@ async fn librarians_sort_out_unmatched_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn files_are_deleted_from_the_bucket_too() {
+    let (state, store) = with_bucket().await;
+    let client = sign_in(&state, "ada", true).await;
+    let member = sign_in(&state, "bob", false).await;
+    let work = add_book(&client, "Emma", "9780141439518").await;
+    put(&store, "library/emma.epub", epub("Emma", "9780141439518")).await;
+    put(&store, "library/b.pdf", vec![1]).await;
+    put(&store, "library/c.pdf", vec![1]).await;
+    scan(&client, &state).await;
+    let emma = format!("/files/{}", file_id(&state, "library/emma.epub").await);
+    let b = format!("/files/{}", file_id(&state, "library/b.pdf").await);
+
+    let link = format!("{emma}/delete");
+    client.get(&work).await.assert_contains(&link);
+    assert!(!member.get(&work).await.body.contains(&link));
+    let page = client.get(&link).await;
+    page.assert_contains("<code>library/emma.epub</code>");
+    page.assert_contains("from Emma");
+    page.assert_contains(&format!("href=\"{work}\">Keep it"));
+    assert_eq!(client.post(&link, &[]).await.location(), work);
+    let page = client.get(&work).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(!page.body.contains("EPUB, "));
+    assert_eq!(client.get(&emma).await.status, StatusCode::NOT_FOUND);
+
+    // It's fine if someone else deleted it from the bucket.
+    let link = format!("{b}/delete");
+    client.get("/files").await.assert_contains(&link);
+    store.delete(&Path::from("library/b.pdf")).await.unwrap();
+    assert_eq!(client.post(&link, &[]).await.location(), "/files");
+    assert_eq!(client.get(&link).await.status, StatusCode::NOT_FOUND);
+
+    let page = scan(&client, &state).await;
+    page.assert_contains("Found 0 new, 0 changed and 0 missing files.");
+    assert!(store.head(&Path::from("library/c.pdf")).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_stay_if_the_bucket_refuses_to_delete_them() {
+    let (mut state, store) = with_bucket().await;
+    let client = sign_in(&state, "ada", true).await;
+    put(&store, "library/a.pdf", vec![1]).await;
+    scan(&client, &state).await;
+    let link = format!("/files/{}/delete", file_id(&state, "library/a.pdf").await);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let refuse = axum::Router::new().fallback(async || StatusCode::FORBIDDEN);
+    tokio::spawn(async move { axum::serve(listener, refuse).await });
+    let refusing = AmazonS3Builder::new()
+        .with_bucket_name("books")
+        .with_endpoint(endpoint)
+        .with_allow_http(true)
+        .with_access_key_id("id")
+        .with_secret_access_key("key")
+        .build()
+        .unwrap();
+    state.files.as_mut().unwrap().store = Arc::new(refusing);
+    let client = Client {
+        app: router(state.clone()),
+        ..client
+    };
+    let page = client.post(&link, &[]).await;
+    assert_eq!(page.status, StatusCode::CONFLICT);
+    page.assert_contains("let the library delete files");
+    client.get("/files").await.assert_contains("library/a.pdf");
+}
+
+/// Deleting a record doesn't delete its files.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_of_deleted_works_wait_for_review() {
+    let (state, store) = with_bucket().await;
+    let client = sign_in(&state, "ada", true).await;
+    let work = add_book(&client, "Emma", "9780141439518").await;
+    put(&store, "library/emma.epub", epub("Emma", "9780141439518")).await;
+    scan(&client, &state).await;
+    assert!(!client.get("/files").await.body.contains("emma.epub"));
+    client.post(&format!("{work}/delete"), &[]).await;
+    let page = client.get("/files").await;
+    page.assert_contains("library/emma.epub");
+    assert!(store.head(&Path::from("library/emma.epub")).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn downloads_use_links_that_expire() {
     let (state, store) = with_bucket().await;
     let librarian = sign_in(&state, "ada", true).await;
@@ -357,6 +441,9 @@ async fn a_bucket_is_optional() {
     assert_eq!(page.status, StatusCode::CONFLICT);
     let page = client.get("/files/upload").await;
     assert_eq!(page.status, StatusCode::CONFLICT);
+    let path = "/files/00000000-0000-0000-0000-000000000000/delete";
+    assert_eq!(client.get(path).await.status, StatusCode::CONFLICT);
+    assert_eq!(client.post(path, &[]).await.status, StatusCode::CONFLICT);
     let work = add_book(&client, "Emma", "9780141439518").await;
     assert!(!client.get(&work).await.body.contains("/files/upload"));
 }

@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Vocabulary{% endblock %}
+{% block main %}
+<h1>Vocabulary</h1>
+<p>Every class and property that the library knows. Others can be used by their full addresses.</p>
+<search><form action="/vocabulary"><div class="field"><label for="q">Name or label</label><div class="inline"><input id="q" name="q" type="search" value="{{ text }}" autocomplete="off" autocapitalize="none" spellcheck="false"><button>Look up</button></div></div></form></search>
+<p role="status">{{ total }} term{{ total|pluralize }}{% if total > found.len() %}. These are the first {{ found.len() }}{% endif %}.</p>
+{% for t in found %}<article aria-labelledby="t{{ loop.index }}"><h2 id="t{{ loop.index }}">{{ t.label }} <small class="code">{{ t.name }}</small></h2>
+{% if t.deprecated %}<p><strong>Don’t use this any more.</strong></p>{% endif %}
+{% if !t.definition.is_empty() %}<p>{{ t.definition }}</p>{% endif %}
+<dl><dt>Kind</dt><dd>{{ t.kinds.join(", ") }}</dd>{% if !t.domain.is_empty() %}<dt>Used with</dt><dd>{{ t.domain.join(", ") }}</dd>{% endif %}{% if !t.range.is_empty() %}<dt>Values</dt><dd>{{ t.range.join(", ") }}</dd>{% endif %}{% if !t.parents.is_empty() %}<dt>Below</dt><dd>{{ t.parents.join(", ") }}</dd>{% endif %}{% if !t.inverses.is_empty() %}<dt>Inverse</dt><dd>{{ t.inverses.join(", ") }}</dd>{% endif %}{% for e in t.examples %}<dt>Example</dt><dd>{{ e }}</dd>{% endfor %}</dl></article>{% endfor %}
+{% endblock %}

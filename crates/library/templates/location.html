@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}{% if let Some(l) = location %}{{ l.path }}{% else %}New location{% endif %}{% endblock %}
+{% block at_inventory %}aria-current="page"{% endblock %}
+{% block main %}
+<h1 dir="auto">{% if let Some(l) = location %}{{ l.path }}{% else %}New location{% endif %}</h1>
+{% call f::summary(errors) %}{% endcall %}
+{% if let Some(l) = location %}
+<p>The code on its label is <code>{{ l.scan_code }}</code>.</p>
+<p class="actions"><a class="button quiet" href="/inventory/move?to={{ l.id }}">Move copies here</a> <a href="/locations/new?in={{ l.id }}">Add a location inside</a> <a href="/inventory/labels?shelves={{ l.id }}">Print its label</a>{% if !copies.is_empty() %} <a href="/inventory/labels?location={{ l.id }}">Print labels for its copies</a>{% endif %}</p>
+{% if !copies.is_empty() %}<div class="table" tabindex="0" role="region" aria-labelledby="copies"><table><caption id="copies">{{ copies.len() }} cop{{ copies.len()|pluralize("y", "ies") }}</caption><thead><tr><th scope="col">Title</th><th scope="col">Barcode</th><th scope="col">Shelf mark</th><th scope="col">Status</th><th scope="col">Place</th></tr></thead><tbody>{% for c in copies %}<tr><th scope="row"><a href="/copies/{{ c.id }}" dir="auto">{{ c.title }}</a></th><td class="code">{{ c.barcode }}</td><td class="code">{{ c.shelf_mark }}</td><td>{{ c.state_label() }}</td><td dir="auto">{{ c.location }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<h2>Change it</h2>
+{% endif %}
+<form method="post" action="/locations/{% if let Some(l) = location %}{{ l.id }}{% else %}new{% endif %}">{% call f::hidden(shell) %}{% endcall %}
+{% if let Some(l) = location %}<input type="hidden" name="version" value="{{ l.version }}">{% endif %}
+{% call f::text(errors, "name", "Name", "Such as Bay 3.", Self::text(values.name), true) %}{% endcall %}
+{% call f::code(errors, "code", "Code", "Short, and different from its neighbours’, such as B3.", Self::text(values.code), true) %}{% endcall %}
+<div class="field"><label for="parentId">Inside</label>{% call f::error(errors, "parentId") %}{% endcall %}<select id="parentId" name="parentId"><option value="">Nothing. It is at the top.</option>{% for p in parents %}<option value="{{ p.id }}"{% if self.parent() == p.id %} selected{% endif %}>{{ p.path }}</option>{% endfor %}</select></div>
+{% call f::text(errors, "sortKey", "Sort by", "If not by its name, such as 03.", Self::text(values.sort_key), false) %}{% endcall %}
+{% call f::code(errors, "scanCode", "Code on the label", "Made up if it’s empty.", Self::text(values.scan_code), false) %}{% endcall %}
+<div class="options"><label><input type="checkbox" name="intake" value="1"{% if values.intake == Some(true) %} checked{% endif %}> For copies that aren’t on a shelf yet</label>{% if location.is_some() %}<label><input type="checkbox" name="active" value="1"{% if values.active == Some(true) %} checked{% endif %}> In use</label>{% endif %}</div>
+<button>{% if location.is_some() %}Save{% else %}Add{% endif %}</button> <a href="/inventory">Cancel</a></form>
+{% endblock %}

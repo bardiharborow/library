@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Move an edition of {{ work.title() }}{% endblock %}
+{% block main %}
+{% if let Some(edition) = work.edition(id) %}
+<h1>Move an edition</h1>
+<p><bdi dir="auto">{{ edition.heading() }}</bdi> now belongs to <a href="/id/{{ work.entity.id }}" dir="auto">{{ work.title() }}</a>.</p>
+{% call f::summary(errors) %}{% endcall %}
+<form method="post" action="/instances/{{ id }}/split">{% call f::hidden(shell) %}{% endcall %}
+<p>Its {{ edition.copies.len() }} cop{{ edition.copies.len()|pluralize("y", "ies") }} and {{ edition.files.len() }} file{{ edition.files.len()|pluralize }} go with it.</p>
+{% call f::text(errors, "title", "Title of its new work", "", title, false) %}{% endcall %}
+{% call f::code(errors, "into", "Or the ID or address of a work that the library has", "Then no new work is made.", into, false) %}{% endcall %}
+{% call f::text(errors, "explanation", "Reason", "", "", false) %}{% endcall %}
+<button>Move the edition</button> <a href="/id/{{ work.entity.id }}">Cancel</a></form>
+{% if !edition.copies.is_empty() %}
+<h2>Move only some copies</h2>
+<form method="post" action="/instances/{{ id }}/reassign">{% call f::hidden(shell) %}{% endcall %}
+<fieldset class="options" id="copies"><legend>Copies that belong to another edition</legend>{% call f::error(errors, "copies") %}{% endcall %}{% for c in edition.copies %}<label><input type="checkbox" name="copy" value="{{ c.id }}"> {{ c.barcode }}, {{ c.location }}</label>{% endfor %}</fieldset>
+{% call f::code(errors, "edition", "ID or address of that edition", "", "", true) %}{% endcall %}
+<button class="quiet">Move the copies</button></form>
+{% endif %}{% endif %}
+{% endblock %}

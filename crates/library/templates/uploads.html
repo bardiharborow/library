@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Files that were sent{% endblock %}
+{% block at_imports %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Files that were sent</h1>
+{% if uploads.is_empty() %}<p>Nobody has sent a file yet. Files for a book are sent from its page.</p>{% else %}<ul class="works">{% for u in uploads %}<li><a href="/uploads/{{ u.id }}">{{ crate::catalogue::search::format_label(u.media_type) }}<span class="hidden"> from {{ u.created_at|moment }}</span></a> <span>{{ u.state_label() }}{% if !u.reason.is_empty() %}: {{ u.reason }}{% endif %} ({{ u.created_at|moment }})</span></li>{% endfor %}</ul>{% endif %}
+{% endblock %}

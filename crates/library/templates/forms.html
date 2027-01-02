@@ -1,0 +1,48 @@
+{# What every form that changes something starts with. #}
+{% macro hidden(shell) %}<input type="hidden" name="csrf" value="{{ shell.csrf() }}"><input type="hidden" name="key" value="{{ shell.key }}">{% endmacro %}
+{% macro csrf(shell) %}<input type="hidden" name="csrf" value="{{ shell.csrf() }}">{% endmacro %}
+
+{# Gets the focus without a script, so that screen readers start there. #}
+{% macro summary(errors) %}
+{% if !errors.is_empty() %}
+<div class="error summary" role="alert" tabindex="-1" autofocus aria-labelledby="summary-title"><p id="summary-title">Nothing was saved yet. Correct this first:</p>
+<ul>{% for e in errors %}<li>{% if e.path.is_empty() %}{{ e.message }}{% else %}<a href="#{{ e.path }}">{{ e.message }}</a>{% endif %}</li>{% endfor %}</ul></div>
+{% endif %}
+{% endmacro %}
+
+{% macro error(errors, input) %}
+{% let message = crate::routes::pages::message_for(errors, input) %}
+{% if !message.is_empty() %}<p class="error" id="{{ input }}-error">{{ message }}</p>{% endif %}
+{% endmacro %}
+
+{% macro text(errors, input, label, hint, value, required) %}
+{% let message = crate::routes::pages::message_for(errors, input) %}
+<div class="field">
+  <label for="{{ input }}">{{ label }}{% if !required %} <small>(optional)</small>{% endif %}</label>
+  {% if !hint.is_empty() %}<p class="hint" id="{{ input }}-hint">{{ hint }}</p>{% endif %}
+  {% if !message.is_empty() %}<p class="error" id="{{ input }}-error">{{ message }}</p>{% endif %}
+  <input id="{{ input }}" name="{{ input }}" value="{{ value }}" autocomplete="off" {% if required %}required{% endif %} {% if !message.is_empty() %}aria-invalid="true"{% endif %} aria-describedby="{{ input }}-hint {{ input }}-error">
+</div>
+{% endmacro %}
+
+{# For numbers and labels that a scanner types. #}
+{% macro code(errors, input, label, hint, value, required) %}
+{% let message = crate::routes::pages::message_for(errors, input) %}
+<div class="field">
+  <label for="{{ input }}">{{ label }}{% if !required %} <small>(optional)</small>{% endif %}</label>
+  {% if !hint.is_empty() %}<p class="hint" id="{{ input }}-hint">{{ hint }}</p>{% endif %}
+  {% if !message.is_empty() %}<p class="error" id="{{ input }}-error">{{ message }}</p>{% endif %}
+  <input class="code" id="{{ input }}" name="{{ input }}" value="{{ value }}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" {% if required %}required{% endif %} {% if !message.is_empty() %}aria-invalid="true"{% endif %} aria-describedby="{{ input }}-hint {{ input }}-error">
+</div>
+{% endmacro %}
+
+{% macro area(errors, input, label, hint, value, rows) %}
+{% let message = crate::routes::pages::message_for(errors, input) %}
+<div class="field">
+  <label for="{{ input }}">{{ label }}</label>
+  {% if !hint.is_empty() %}<p class="hint" id="{{ input }}-hint">{{ hint }}</p>{% endif %}
+  {% if !message.is_empty() %}<p class="error" id="{{ input }}-error">{{ message }}</p>{% endif %}
+  <textarea id="{{ input }}" name="{{ input }}" rows="{{ rows }}" {% if !message.is_empty() %}aria-invalid="true"{% endif %} aria-describedby="{{ input }}-hint {{ input }}-error">
+{{ value }}</textarea>
+</div>
+{% endmacro %}

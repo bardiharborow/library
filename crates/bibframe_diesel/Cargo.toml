@@ -5,8 +5,14 @@ edition = "2024"
 rust-version = "1.88"
 description = "BIBFRAME 3 as PostgreSQL tables, using Diesel"
 
+[features]
+default = ["store"]
+# The `store` module, which needs libpq. Without it, the tables, models and terms still work
+# with any Diesel connection to PostgreSQL, such as those of diesel-async.
+store = ["diesel/postgres"]
+
 [dependencies]
-diesel = { version = "2.4", default-features = false, features = ["postgres", "std"] }
+diesel = { version = "2.4", default-features = false, features = ["postgres_backend", "std"] }
 diesel_migrations = "2.4"
 
 [dev-dependencies]

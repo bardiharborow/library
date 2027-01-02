@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% import "art.html" as a %}
+{% block title %}{{ self.heading() }}{% endblock %}
+{% block at_books %}aria-current="page"{% endblock %}
+{% block main %}
+<div class="top">
+  <div><h1>{% if query.has_text() %}Search{% else %}Books{% endif %}</h1><p role="status">{{ total }} result{{ total|pluralize }}</p></div>
+  <search>
+  <form action="/search">
+    {% for (name, value) in self.kept() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <div class="inline"><label for="q">Title, name, subject or number</label><input id="q" name="q" type="search" value="{{ query.text }}" autocomplete="off" autocapitalize="none" spellcheck="false"><button>Search</button></div>
+  </form>
+  </search>
+</div>
+{% if !problem.is_empty() %}<p class="notice">{{ problem }} This is the first page.</p>{% endif %}
+{% if !selected.is_empty() %}
+<div class="chosen"><h2 class="hidden">Filters that are on</h2>
+<ul class="tags">{% for s in selected %}<li><a class="button quiet" href="/search?{{ s.without }}"><span class="hidden">Remove </span><bdi dir="auto">{{ s.label }}</bdi> <span aria-hidden="true">✕</span></a></li>{% endfor %}
+<li><a href="/search{% if query.has_text() %}?q={{ query.text|urlencode }}{% endif %}">Remove all filters</a></li></ul></div>
+{% endif %}
+<div class="results">
+<section aria-label="Results">
+{% if hits.is_empty() %}
+<p>Nothing fits. Check the spelling, use fewer words{% if !selected.is_empty() %}, or remove a filter{% endif %}.{% if shell.librarian() && query.has_text() %} Or <a href="/add?q={{ query.text|urlencode }}">add it to the library</a>.{% endif %}</p>
+{% else %}
+<p class="sorts">Sorted by {% for (sort, label) in sorts %}{% if !loop.first %} · {% endif %}{% if *sort == query.sorting() %}<strong>{{ label }}</strong>{% else %}<a href="/search?{{ self.with_sort(sort) }}">{{ label }}</a>{% endif %}{% endfor %}</p>
+<ul class="shelf">{% for h in hits %}{% call a::hit(h, shell.librarian()) %}{% endcall %}{% endfor %}</ul>
+{% endif %}
+{% if let Some(next) = next %}<nav class="pages" aria-label="Pages"><a class="button quiet" href="/search?{{ next }}">Next page</a></nav>{% endif %}
+</section>
+<aside aria-label="Filters">
+{% for facet in facets %}
+<details{% if loop.index <= 4 %} open{% endif %}><summary>{{ facet.filter.label() }}</summary>
+<ul>{% for v in facet.values %}<li><a href="/search?{{ self.toggle(facet.filter, v.value) }}"{% if v.selected %} aria-current="true"{% endif %}><bdi dir="auto">{{ v.label }}</bdi></a> <small>{{ v.count }}</small></li>{% endfor %}</ul></details>
+{% endfor %}
+<form action="/search">
+  {% for (name, value) in self.kept() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+  {% if !query.text.is_empty() %}<input type="hidden" name="q" value="{{ query.text }}">{% endif %}
+  <fieldset><legend>Published</legend>
+  <div class="field"><label for="from">From year</label><input id="from" name="from" inputmode="numeric" autocomplete="off" value="{% if let Some(year) = query.from %}{{ year }}{% endif %}"></div>
+  <div class="field"><label for="to">To year</label><input id="to" name="to" inputmode="numeric" autocomplete="off" value="{% if let Some(year) = query.to %}{{ year }}{% endif %}"></div>
+  <button class="quiet">Apply years</button></fieldset>
+</form>
+</aside>
+</div>
+{% endblock %}

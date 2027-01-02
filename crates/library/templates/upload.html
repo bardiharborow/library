@@ -1,13 +1,12 @@
 {% extends "base.html" %}
-{% block title %}Upload a file{% endblock %}
+{% import "forms.html" as f %}
+{% block title %}{{ upload.state_label() }}{% endblock %}
 {% block main %}
-<h1>Upload a file</h1>
-{% if let Some((title, id)) = edition %}<p>For {{ title }}, edition {{ id }}. Members can download the file as soon as it is uploaded.</p>
-{% else %}<p>An EPUB with the ISBN of one edition is added to it. Other files wait for review under <a href="/files">Files</a>.</p>{% endif %}
-<form method="post" action="{{ form.action }}" enctype="multipart/form-data">
-  {% for (name, value) in form.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
-  {% endfor %}
-  <div class="field"><label for="file">E-book or audiobook, up to 5 GB</label><input type="file" id="file" name="file" accept="{{ accept }}" aria-describedby="file-hint" required><p class="hint" id="file-hint">Keep this page open until the upload finishes. If the page has been open for an hour, reload it first.</p></div>
-  <button>Upload</button>
-</form>
+{% let waiting = upload.state == "pending" || upload.state == "checking" %}
+<h1>{{ upload.state_label() }}</h1>
+<div id="live"{% if waiting %} data-live="/uploads/{{ upload.id }}"{% endif %}><p role="status">{{ crate::catalogue::search::format_label(upload.media_type) }}{% if let Some(size) = upload.size %}, {{ size|size }}{% endif %}{% if !upload.reason.is_empty() %}: {{ upload.reason }}{% endif %}.{% if waiting %} This page shows the result once the file was checked. <a href="/uploads/{{ upload.id }}">Look again</a>{% endif %}</p></div>
+{% if upload.state == "needs_review" %}<ul>{% for w in upload.warnings() %}<li>{{ w }}</li>{% endfor %}</ul>
+<form method="post" action="/uploads/{{ upload.id }}/accept">{% call f::hidden(shell) %}{% endcall %}<button>Use it anyway</button></form>
+<form method="post" action="/uploads/{{ upload.id }}/reject">{% call f::hidden(shell) %}{% endcall %}{% call f::text(Vec::<crate::error::FieldError>::new(), "reason", "Reason", "", "", false) %}{% endcall %}<button class="quiet">Turn it down</button></form>{% endif %}
+<p class="actions">{% if let Some(w) = work %}<a class="button quiet" href="/id/{{ w }}">Back to the book</a>{% endif %}{% if upload.state == "rejected" || upload.state == "expired" %} <a class="button" href="/uploads/new?purpose={{ upload.purpose.key() }}{% if let Some(i) = upload.instance_id %}&amp;instance={{ i }}{% endif %}">Send another file</a>{% endif %} <a href="/uploads">All files that were sent</a></p>
 {% endblock %}

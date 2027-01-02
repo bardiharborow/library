@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}What was changed{% endblock %}
+{% block at_admin %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>What was changed</h1>
+<p>Settings are kept here for a year, and sign-ins for 30 days. Records and copies have their own histories.</p>
+<nav aria-label="Filter"><ul class="sorts"><li><a href="/admin/audit"{% if category.is_empty() %} aria-current="true"{% endif %}>All</a></li><li><a href="/admin/audit?category=change"{% if category == "change" %} aria-current="true"{% endif %}>Changes</a></li><li><a href="/admin/audit?category=security"{% if category == "security" %} aria-current="true"{% endif %}>Sign-ins and devices</a></li></ul></nav>
+<div class="table" tabindex="0" role="region" aria-labelledby="audit"><table><caption id="audit">Newest first</caption><thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Details</th></tr></thead><tbody>{% for e in entries %}<tr><td>{{ e.at|moment }}</td><td>{% if let Some(actor) = e.actor %}{{ actor }}{% else %}The system{% endif %}</td><td>{{ e.action }}{% if e.category == "security" && category.is_empty() %} <small>(security)</small>{% endif %}</td><td>{% for (k, v) in e.details() %}{% if !loop.first %}, {% endif %}{{ k }}: {{ v }}{% endfor %}</td></tr>{% endfor %}</tbody></table></div>
+{% if let Some(before) = next %}<p><a href="/admin/audit?category={{ category }}&amp;before={{ before }}">Earlier</a></p>{% endif %}
+{% endblock %}

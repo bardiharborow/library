@@ -4,7 +4,7 @@
 {% macro art(cover, id, title, alt, lazy, main) %}
 <div class="art">
 {%- if let Some(cover) = cover -%}
-<img src="/covers/{{ cover }}" alt="{{ alt }}" {% if lazy %}loading="lazy"{% endif %} {% if main %}fetchpriority="high"{% endif %}>
+<img src="/covers/{{ cover.id }}" width="{{ cover.width }}" height="{{ cover.height }}" alt="{{ alt }}" {% if lazy %}loading="lazy"{% endif %} {% if main %}fetchpriority="high"{% endif %}>
 {%- else -%}
 {%- let made = crate::routes::pages::MadeCover::new(id, title) -%}
 <div class="made paint-{{ made.paint }} {{ made.size }}" aria-hidden="true">
@@ -23,4 +23,16 @@
 <span>{{ title }}</span></div>
 {%- endif -%}
 </div>
+{% endmacro %}
+
+{# A work in a list of results #}
+{% macro hit(hit, librarian) %}
+<li>
+{% call art(hit.cover, hit.work_id, hit.title, "", true, false) %}{% endcall %}
+<a href="/id/{{ hit.work_id }}" dir="auto"{% if !hit.title_language.is_empty() %} lang="{{ hit.title_language }}"{% endif %}>{{ hit.title }}{% if !hit.subtitle.is_empty() %}<span class="subtitle">: {{ hit.subtitle }}</span>{% endif %}</a>
+{% if !hit.creators.is_empty() %}<p dir="auto">{{ hit.creators }}</p>{% endif %}
+<p>{{ hit.summary() }}</p>
+{% if !hit.reason().is_empty() %}<p class="why">{{ hit.reason() }}</p>{% endif %}
+{% if librarian && hit.state != "published" %}<p><strong>{% if hit.state == "draft" %}Draft{% else %}Retired{% endif %}</strong></p>{% endif %}
+</li>
 {% endmacro %}

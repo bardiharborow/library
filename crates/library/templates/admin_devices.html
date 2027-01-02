@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}All reader devices{% endblock %}
+{% block at_admin %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>All reader devices</h1>
+{% if devices.is_empty() %}<p>Nobody has paired a reader.</p>{% else %}<div class="table" tabindex="0" role="region" aria-labelledby="devices"><table><caption id="devices">{{ devices.len() }} paired</caption><thead><tr><th scope="col">Person</th><th scope="col">Name</th><th scope="col">Paired</th><th scope="col">Last used</th><th scope="col"><span class="hidden">Change</span></th></tr></thead><tbody>{% for d in devices %}<tr><th scope="row" dir="auto">{{ d.owner }}</th><td dir="auto">{{ d.name }}</td><td>{{ d.created_at|day }}</td><td>{% if let Some(at) = d.last_used_at %}{{ at|day }}{% else %}Never{% endif %}</td><td><form method="post" action="/devices/{{ d.id }}/revoke">{% call f::hidden(shell) %}{% endcall %}<input type="hidden" name="from" value="admin"><button class="quiet" aria-label="Revoke {{ d.name }} of {{ d.owner }}">Revoke</button></form></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% endblock %}

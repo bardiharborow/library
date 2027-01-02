@@ -1,29 +1,111 @@
-use std::{error::Error, sync::LazyLock, time::Duration};
+use std::{
+    error::Error,
+    ops::{Deref, DerefMut},
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use ::bb8::{Builder, ErrorSink};
 use anyhow::{Context, anyhow};
 use diesel::{
-    ConnectionError, ConnectionResult, connection::SimpleConnection, dsl::sql,
-    migration::MigrationSource, pg::Pg, select, sql_types::Bool,
+    ConnectionError, ConnectionResult,
+    connection::SimpleConnection,
+    dsl::sql,
+    migration::{Migration, MigrationSource},
+    pg::Pg,
+    select,
+    sql_types::Bool,
 };
 use diesel_async::{
     AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection,
     async_connection_wrapper::AsyncConnectionWrapper,
     pooled_connection::{
-        AsyncDieselConnectionManager, ManagerConfig, PoolError, RecyclingMethod, bb8,
+        AsyncDieselConnectionManager, ManagerConfig, PoolError, RecyclingMethod,
+        bb8::{self, RunError},
     },
 };
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::Config;
 
-pub type Pool = bb8::Pool<AsyncPgConnection>;
+/// Connections to share, first come first served. On its own, `bb8` lets someone who just arrived
+/// have a connection before those who wait for one, so that some wait until they time out when many
+/// people are busy.
+#[derive(Clone)]
+pub struct Pool {
+    connections: bb8::Pool<AsyncPgConnection>,
+    turns: Arc<Semaphore>,
+    timeout: Duration,
+}
+
+impl Pool {
+    pub fn new(connections: bb8::Pool<AsyncPgConnection>, config: &Config) -> Self {
+        let size = usize::try_from(config.database_pool_size.get()).unwrap_or(1);
+        Self {
+            connections,
+            turns: Arc::new(Semaphore::new(size)),
+            timeout: config.pool_timeout,
+        }
+    }
+
+    /// How many are open
+    pub fn open(&self) -> u32 {
+        self.connections.state().connections
+    }
+
+    pub async fn get(&self) -> Result<Connection, RunError> {
+        let connection = async {
+            let turn = Arc::clone(&self.turns).acquire_owned().await;
+            let turn = turn.map_err(|_closed| RunError::TimedOut)?;
+            let connection = self.connections.get_owned().await?;
+            Ok(Connection {
+                connection,
+                _turn: turn,
+            })
+        };
+        tokio::time::timeout(self.timeout, connection)
+            .await
+            .unwrap_or(Err(RunError::TimedOut))
+    }
+}
+
 /// A connection from the pool.
-pub type Connection = bb8::PooledConnection<'static, AsyncPgConnection>;
+pub struct Connection {
+    // Goes back before the next in the queue has its turn, because fields are dropped in order.
+    connection: bb8::PooledConnection<'static, AsyncPgConnection>,
+    _turn: OwnedSemaphorePermit,
+}
+
+impl Deref for Connection {
+    type Target = AsyncPgConnection;
+
+    fn deref(&self) -> &AsyncPgConnection {
+        &self.connection
+    }
+}
+
+impl DerefMut for Connection {
+    fn deref_mut(&mut self) -> &mut AsyncPgConnection {
+        &mut self.connection
+    }
+}
+
 pub type Manager = AsyncDieselConnectionManager<AsyncPgConnection>;
 
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
+
+/// The tables of `bibframe_diesel`, and then the app's own, which refer to them.
+struct AllMigrations;
+
+impl MigrationSource<Pg> for AllMigrations {
+    fn migrations(&self) -> diesel::migration::Result<Vec<Box<dyn Migration<Pg>>>> {
+        let mut migrations = bibframe_diesel::MIGRATIONS.migrations()?;
+        migrations.extend(MigrationSource::<Pg>::migrations(&MIGRATIONS)?);
+        Ok(migrations)
+    }
+}
 
 /// Trusts the system's certificate authorities, or those in `SSL_CERT_FILE`. Loaded once, because
 /// it reads them from disk.
@@ -48,9 +130,24 @@ async fn establish(url: &str) -> ConnectionResult<AsyncPgConnection> {
     AsyncPgConnection::try_from_client_and_connection(client, connection).await
 }
 
+/// A connection for copying whole tables. It closes when the client is dropped.
+pub(crate) async fn client(url: &str) -> anyhow::Result<tokio_postgres::Client> {
+    let tls = TLS.clone().map_err(anyhow::Error::msg)?;
+    let (client, connection) = tokio_postgres::connect(url, tls).await?;
+    tokio::spawn(async move {
+        if let Err(error) = connection.await {
+            tracing::warn!("database connection failed: {error}");
+        }
+    });
+    Ok(client)
+}
+
 /// Creates a pool that connects on first use.
 pub fn pool(config: &Config) -> Pool {
-    pool_builder(config).build_unchecked(manager(config))
+    Pool::new(
+        pool_builder(config).build_unchecked(manager(config)),
+        config,
+    )
 }
 
 /// The settings behind [`pool`], for tests to add to.
@@ -101,7 +198,7 @@ impl Deadline {
         self,
         state: &crate::AppState,
     ) -> Result<Connection, crate::AppError> {
-        let mut conn = state.db.get_owned().await?;
+        let mut conn = state.db.get().await?;
         self.apply(&mut conn, &state.config).await?;
         Ok(conn)
     }
@@ -128,6 +225,22 @@ impl Deadline {
     }
 }
 
+/// A connection for a handler, whose queries stop when the request times out.
+pub struct Conn(pub Connection);
+
+impl axum::extract::FromRequestParts<crate::AppState> for Conn {
+    type Rejection = crate::AppError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &crate::AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let deadline = parts.extensions.get::<Deadline>().copied();
+        let deadline = deadline.context("the request has no deadline")?;
+        Ok(Self(deadline.connection(state).await?))
+    }
+}
+
 /// Logs why connections fail. Callers waiting on the pool only see a timeout.
 #[derive(Debug, Clone, Copy)]
 struct LogErrors;
@@ -144,7 +257,7 @@ impl ErrorSink<PoolError> for LogErrors {
 
 /// Applies pending migrations. Must be called from a multi-threaded Tokio runtime.
 pub async fn migrate(config: &Config) -> anyhow::Result<()> {
-    migrate_from(config, MIGRATIONS).await
+    migrate_from(config, AllMigrations).await
 }
 
 /// Like [`migrate`], for tests to use their own migrations.

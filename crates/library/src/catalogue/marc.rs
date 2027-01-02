@@ -4,7 +4,6 @@
 use std::fmt::Write;
 
 use quick_xml::escape::escape;
-use uuid::Uuid;
 
 use super::{
     Classification, Contributor, Identifier, Provision, Record, Relation, Series, Subject,
@@ -541,7 +540,7 @@ fn control<'a>(record: &'a Element, tag: &str) -> &'a str {
 }
 
 /// Writes a collection of records, each with its ID as the control number.
-pub fn write<'a>(records: impl IntoIterator<Item = (Uuid, &'a Record)>) -> String {
+pub fn write<'a>(records: impl IntoIterator<Item = (&'a str, &'a Record)>) -> String {
     let mut xml =
         format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<collection xmlns=\"{NAMESPACE}\">\n");
     for (id, record) in records {
@@ -551,7 +550,7 @@ pub fn write<'a>(records: impl IntoIterator<Item = (Uuid, &'a Record)>) -> Strin
     xml
 }
 
-fn write_record(xml: &mut String, id: Uuid, record: &Record) {
+fn write_record(xml: &mut String, id: &str, record: &Record) {
     let content = record.contents.first();
     let kind = TYPES
         .iter()
@@ -862,6 +861,8 @@ mod tests {
         let sample = || Record {
             edition_title: String::new(),
             edition_subtitle: String::new(),
+            // MARC has no place for it.
+            title_language: String::new(),
             ..sample()
         };
         let mut special = sample();
@@ -873,7 +874,7 @@ mod tests {
             contents: vec!["txt".to_owned()],
             ..Record::default()
         };
-        let xml = write([&sample(), &special, &minimal].map(|record| (Uuid::nil(), record)));
+        let xml = write([&sample(), &special, &minimal].map(|record| ("i1", record)));
         let read: Vec<_> = read(&xml).unwrap().into_iter().map(|(r, _)| r).collect();
         assert_eq!(read, [sample(), special, minimal]);
 
@@ -895,7 +896,7 @@ mod tests {
                 contents: vec![content.to_owned()],
                 ..Record::default()
             };
-            let xml = write([(Uuid::nil(), &record)]);
+            let xml = write([("i1", &record)]);
             assert!(xml.contains(&format!("<leader>     {kind} a22")), "{xml}");
             // As in records from before RDA.
             let xml = xml.replace("tag=\"336\"", "tag=\"999\"");
@@ -907,7 +908,7 @@ mod tests {
 
     #[test]
     fn editions_are_written_with_their_own_title() {
-        let xml = write([(Uuid::nil(), &sample())]);
+        let xml = write([("i1", &sample())]);
         let (record, _) = read(&xml).unwrap().remove(0);
         assert_eq!(record.title, "Pride & prejudice");
         assert_eq!(record.subtitle, "the novel");

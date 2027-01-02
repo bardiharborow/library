@@ -137,6 +137,15 @@ pub fn name(code: &str) -> &'static str {
         .map_or("", |(_, name)| name)
 }
 
+/// The ISO 639-2 code for an English name, such as `english`. Empty if it isn't a common language.
+pub fn from_name(name: &str) -> String {
+    let name = name.trim();
+    let found = NAMES
+        .iter()
+        .find(|(_, known)| known.eq_ignore_ascii_case(name));
+    found.map_or("", |(code, _)| code).to_owned()
+}
+
 /// Whether this has the form of an ISO 639-2 code.
 pub fn is_code(code: &str) -> bool {
     code.len() == 3 && code.bytes().all(|b| b.is_ascii_lowercase())
@@ -150,6 +159,15 @@ fn second_of_pair(pairs: &'static str, first: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// Whether this looks like a BCP 47 tag, such as `zh-Hant`.
+pub fn is_tag(text: &str) -> bool {
+    let mut parts = text.split('-');
+    let primary = parts.next().unwrap_or_default();
+    (2..=3).contains(&primary.len())
+        && primary.bytes().all(|b| b.is_ascii_alphabetic())
+        && parts.all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 #[cfg(test)]

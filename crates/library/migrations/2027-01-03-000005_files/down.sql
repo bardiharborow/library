@@ -1,0 +1,12 @@
+DROP TABLE backups;
+DROP TABLE deletions;
+DROP TABLE exports;
+ALTER TABLE graphs DROP CONSTRAINT graphs_import_id_fkey;
+DROP TABLE staged_imports;
+DROP VIEW visible_covers;
+DROP VIEW deliverable_assets;
+DROP TABLE covers;
+ALTER TABLE assets DROP CONSTRAINT assets_active_version_fkey;
+DROP TABLE asset_versions;
+DROP TABLE assets;
+DROP TABLE uploads;

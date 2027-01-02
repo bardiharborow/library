@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Copy {{ copy.barcode }}{% endblock %}
+{% block at_inventory %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Copy <span class="code">{{ copy.barcode }}</span></h1>
+{% call f::summary(errors) %}{% endcall %}
+{% if added %}<p class="notice" role="status">The copy was added. <a href="/inventory/labels?copy={{ copy.id }}">Print its label</a>, <a href="/instances/{{ copy.instance_id }}/copies/new">add another copy</a> or <a href="/add">add another book</a>.</p>{% endif %}
+<dl><dt>Title</dt><dd><a href="/id/{{ copy.work_id }}#{{ copy.instance_id }}" dir="auto">{{ copy.title }}</a></dd>
+<dt>Status</dt><dd>{{ copy.state_label() }}</dd>
+<dt>{% if copy.state == "missing" %}Last known location{% else %}Location{% endif %}</dt><dd><a href="/locations/{{ copy.location_id }}" dir="auto">{{ copy.location }}</a></dd>
+{% if !copy.shelf_mark.is_empty() %}<dt>Shelf mark</dt><dd class="code">{{ copy.shelf_mark }}</dd>{% endif %}
+{% if !copy.condition.is_empty() %}<dt>Condition</dt><dd>{{ copy.condition }}</dd>{% endif %}</dl>
+<p class="actions"><a href="/inventory/labels?copy={{ copy.id }}">Print its label</a> <a href="/graph/{{ copy.id }}">All statements</a></p>
+<h2>What happened to it?</h2>
+<form method="post" action="/copies/{{ copy.id }}/act">{% call f::hidden(shell) %}{% endcall %}<input type="hidden" name="version" value="{{ copy.version }}">
+<fieldset class="options" id="action"><legend>Action</legend>{% for a in self.actions() %}<label><input type="radio" name="action" value="{{ a.key() }}" required> {{ a.label() }}</label>{% endfor %}</fieldset>
+<div class="field"><label for="location">Location <small>(where needed)</small></label>{% call f::error(errors, "location") %}{% endcall %}<select id="location" name="location"><option value="">As it is</option>{% for l in locations %}<option value="{{ l.id }}">{{ l.path }}</option>{% endfor %}</select></div>
+{% call f::text(errors, "reason", "Reason", "Needed to withdraw a copy or bring it back.", "", false) %}{% endcall %}
+<button>Save</button></form>
+<details{% if !errors.is_empty() %} open{% endif %}><summary>Shelf mark, condition and notes</summary>
+<form method="post" action="/copies/{{ copy.id }}/edit">{% call f::hidden(shell) %}{% endcall %}<input type="hidden" name="version" value="{{ copy.version }}">
+{% call f::text(errors, "shelfMark", "Shelf mark", "", copy.shelf_mark, false) %}{% endcall %}{% call f::text(errors, "condition", "Condition", "", copy.condition, false) %}{% endcall %}{% call f::area(errors, "note", "Notes for staff", "", copy.staff_note, 3) %}{% endcall %}<button>Save</button></form></details>
+<details{% if !errors.is_empty() %} open{% endif %}><summary>Replace the label</summary>
+<form method="post" action="/copies/{{ copy.id }}/barcode">{% call f::hidden(shell) %}{% endcall %}<input type="hidden" name="version" value="{{ copy.version }}">
+{% call f::text(errors, "why", "Reason", "", "", true) %}{% endcall %}{% call f::code(errors, "barcode", "New barcode", "Leave it empty to get a new one. The old one never stands for anything else.", "", false) %}{% endcall %}<button>Replace</button></form>
+{% if !old.is_empty() %}<h3>Earlier labels</h3><ul>{% for (code, reason) in old %}<li><span class="code">{{ code }}</span>: {{ reason }}</li>{% endfor %}</ul>{% endif %}</details>
+<h2>History</h2>
+<ol class="plain">{% for m in history %}<li>{{ m.at|moment }}: {{ m.action }}{% if let Some(from) = m.from %}{% if from.as_str() != m.to.as_str() %} from <bdi dir="auto">{{ from }}</bdi>{% endif %}{% endif %} {% if m.action != "edit" %}to <bdi dir="auto">{{ m.to }}</bdi>, {{ copies::state_label(m.to_state)|lower }}{% endif %}{% if let Some(actor) = m.actor %}, by {{ actor }}{% endif %}{% if !m.reason.is_empty() %} – {{ m.reason }}{% endif %}</li>{% endfor %}</ol>
+{% endblock %}

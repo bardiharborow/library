@@ -1,0 +1,4170 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Library API",
+    "version": "1.0.0",
+    "description": "For programs that a signed-in person runs in their browser or with their session. Requests that change something need the session’s cookie, `X-CSRF-Token` from `/api/v1/session`, and an `Origin` header with the library’s address. Lists come in pages: follow `next` until it is null. Resources are also at `/id/{id}` as RDF, and reading apps have their own catalog at `/opds/`; neither belongs to this version."
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "security": [
+    {
+      "session": [],
+      "csrf": []
+    }
+  ],
+  "paths": {
+    "/api/v1/openapi.json": {
+      "get": {
+        "operationId": "contract",
+        "summary": "This document",
+        "description": "For members.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/session": {
+      "get": {
+        "operationId": "session",
+        "summary": "Who is signed in, and the token for changes",
+        "description": "For members.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/search": {
+      "get": {
+        "operationId": "search",
+        "summary": "Find works",
+        "description": "For members.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Words, a name or an identifier",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "title",
+            "in": "query",
+            "description": "Only in titles",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "author",
+            "in": "query",
+            "description": "Only in names",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "collection",
+            "in": "query",
+            "description": "Filter by collection. Repeat it for more than one.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "creator",
+            "in": "query",
+            "description": "Filter by creator. Repeat it for more than one.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "subject",
+            "in": "query",
+            "description": "Filter by subject. Repeat it for more than one.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "series",
+            "in": "query",
+            "description": "Filter by series. Repeat it for more than one.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "material",
+            "in": "query",
+            "description": "Filter by material. Repeat it for more than one.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "description": "Filter by language. Repeat it for more than one.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Filter by format. Repeat it for more than one.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "available",
+            "in": "query",
+            "description": "Filter by available. Repeat it for more than one.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "description": "Filter by location. Repeat it for more than one.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Filter by state. Repeat it for more than one.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "explode": true
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First year",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Last year",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Order",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "relevance",
+                "title",
+                "added",
+                "acquired"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Works per page",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 30
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next` of the page before, with the same search",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResults"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/lookups": {
+      "post": {
+        "operationId": "lookUp",
+        "summary": "Ask other catalogues about a book",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupRequest"
+              },
+              "example": {
+                "identifier": {
+                  "scheme": "isbn",
+                  "value": "9780140328721"
+                },
+                "language": "en",
+                "providers": [
+                  "openlibrary",
+                  "lc",
+                  "wikidata"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The job that asks them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                },
+                "example": {
+                  "id": "5f0c1f4e-5b0e-4a39-9d4c-0d3c1b8b3a11",
+                  "kind": "metadata_lookup",
+                  "state": "partial",
+                  "attempts": 1,
+                  "reason": "",
+                  "result": null,
+                  "correlationId": "5f0c1f4e-5b0e-4a39-9d4c-0d3c1b8b3a12",
+                  "createdAt": "2027-01-02T10:00:00Z",
+                  "nextAttemptAt": null,
+                  "canRetry": true,
+                  "sources": [
+                    {
+                      "provider": "openlibrary",
+                      "state": "matched",
+                      "reason": "",
+                      "proposalId": "5f0c1f4e-5b0e-4a39-9d4c-0d3c1b8b3a13",
+                      "proposalIds": [
+                        "5f0c1f4e-5b0e-4a39-9d4c-0d3c1b8b3a13"
+                      ]
+                    },
+                    {
+                      "provider": "lc",
+                      "state": "retry_wait",
+                      "reason": "rate_limited",
+                      "proposalId": null,
+                      "proposalIds": []
+                    },
+                    {
+                      "provider": "wikidata",
+                      "state": "no_match",
+                      "reason": "",
+                      "proposalId": null,
+                      "proposalIds": []
+                    }
+                  ],
+                  "proposals": [],
+                  "canSaveManually": true
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/works": {
+      "post": {
+        "operationId": "createWork",
+        "summary": "Add a work, with editions and copies",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewWork"
+              },
+              "example": {
+                "publish": true,
+                "description": {
+                  "title": "Emma",
+                  "contributors": [
+                    {
+                      "name": "Austen, Jane",
+                      "role": "aut"
+                    }
+                  ],
+                  "languages": [
+                    "eng"
+                  ]
+                },
+                "copies": [
+                  {
+                    "location": "LOC-A1"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedWork"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Its version, for `If-Match`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/changesets": {
+      "post": {
+        "operationId": "change",
+        "summary": "Add and remove statements",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSet"
+              },
+              "example": {
+                "resources": {
+                  "w0123456789a": 4
+                },
+                "add": "<https://library.example/id/w0123456789a> <http://id.loc.gov/ontologies/bibframe/originDate> \"1815\" .",
+                "remove": "",
+                "explanation": "From the title page",
+                "validateOnly": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Changed"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "412": {
+            "$ref": "#/components/responses/412"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/graph-query": {
+      "post": {
+        "operationId": "query",
+        "summary": "Ask about the accepted descriptions",
+        "description": "For librarians.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string",
+                    "description": "SPARQL `SELECT`, `ASK` or `CONSTRUCT`. Common prefixes are known."
+                  }
+                },
+                "required": [
+                  "query"
+                ],
+                "additionalProperties": false
+              },
+              "example": {
+                "query": "SELECT ?work { ?work a bf:Work } LIMIT 10"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A table, or a graph for `CONSTRUCT`. At most 1,000 rows, and 5 seconds.",
+            "headers": {
+              "Result-Truncated": {
+                "description": "Whether there was more",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true",
+                    "false"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/sparql-results+json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "application/sparql-results+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/tab-separated-values": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/turtle": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/rdf+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/ld+json": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/trig": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/n-quads": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "406": {
+            "$ref": "#/components/responses/406"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/imports": {
+      "post": {
+        "operationId": "stage",
+        "summary": "See what is in a checked upload",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "upload": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "upload"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "A preview. Nothing has changed yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Import"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/imports/{id}": {
+      "get": {
+        "operationId": "import",
+        "summary": "An import with its preview or results",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Import"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/imports/{id}/confirm": {
+      "post": {
+        "operationId": "confirmImport",
+        "summary": "Carry out an import",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "digest": {
+                    "type": "string",
+                    "description": "The one from the preview"
+                  },
+                  "choices": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "For RDF: `new`, `draft` or the ID of a work, for each work’s address in the file. Others are left out."
+                  }
+                },
+                "required": [
+                  "digest"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The job that does it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/exports": {
+      "post": {
+        "operationId": "export",
+        "summary": "Write a file with the library’s data",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "nquads",
+                      "trig",
+                      "turtle",
+                      "marcxml",
+                      "copies"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Export"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/exports/{id}": {
+      "get": {
+        "operationId": "getExport",
+        "summary": "One of your exports",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Export"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/exports/{id}/content": {
+      "get": {
+        "operationId": "exportContent",
+        "summary": "Download an export",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Leads to the file. The link works for a few minutes.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/assets/{id}/content": {
+      "get": {
+        "operationId": "assetContent",
+        "summary": "Download a book",
+        "description": "For members.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The ID of a resource, such as `w3k9x…`"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Leads to the file. The link works for a few minutes.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/locations": {
+      "get": {
+        "operationId": "locations",
+        "summary": "Every location, each after the one that it is in",
+        "description": "For librarians.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "locations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Location"
+                      }
+                    }
+                  },
+                  "required": [
+                    "locations"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createLocation",
+        "summary": "Add a location",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewLocation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Location"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Its version, for `If-Match`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/locations/{id}": {
+      "get": {
+        "operationId": "location",
+        "summary": "A location",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The ID of a resource, such as `w3k9x…`"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Location"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Its version, for `If-Match`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "changeLocation",
+        "summary": "Rename, move or retire a location",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The ID of a resource, such as `w3k9x…`"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "description": "The `ETag` that the change is based on. 428 without it, 412 if it is outdated.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewLocation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Location"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Its version, for `If-Match`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "412": {
+            "$ref": "#/components/responses/412"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "428": {
+            "$ref": "#/components/responses/428"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/copies": {
+      "post": {
+        "operationId": "addCopy",
+        "summary": "Add a copy of a printed edition",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewCopy"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Copy"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Its version, for `If-Match`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/copies/{id}": {
+      "get": {
+        "operationId": "copy",
+        "summary": "A copy",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The ID of a resource, such as `w3k9x…`"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Copy"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Its version, for `If-Match`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/moves": {
+      "post": {
+        "operationId": "move",
+        "summary": "Move copies, each on its own",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Moves"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What came of each copy. Some can fail while others move.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/RowResult"
+                      }
+                    }
+                  },
+                  "required": [
+                    "results"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/stocktakes": {
+      "post": {
+        "operationId": "openStocktake",
+        "summary": "Start to check a location",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "location": {
+                    "type": "string",
+                    "description": "The scan code or ID of a location"
+                  }
+                },
+                "required": [
+                  "location"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stocktake"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/stocktakes/{id}": {
+      "get": {
+        "operationId": "stocktake",
+        "summary": "What was found so far",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Report"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/stocktakes/{id}/scans": {
+      "post": {
+        "operationId": "scan",
+        "summary": "Record a barcode",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "barcode": {
+                    "type": "string",
+                    "description": "Of a copy, or of the shelf that the next copies are on"
+                  },
+                  "shelf": {
+                    "type": "string",
+                    "description": "The ID of the shelf that it was on"
+                  }
+                },
+                "required": [
+                  "barcode"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scanned"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/stocktakes/{id}/close": {
+      "post": {
+        "operationId": "closeStocktake",
+        "summary": "Finish, and correct what you choose",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "corrections": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/VersionedCopy"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Report"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/uploads": {
+      "post": {
+        "operationId": "upload",
+        "summary": "Ask for a form to send a file with",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewUpload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Post the file to `form.action`, then report it at `complete`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Upload"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/uploads/{id}": {
+      "get": {
+        "operationId": "getUpload",
+        "summary": "How far an upload is",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Upload"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/uploads/{id}/complete": {
+      "post": {
+        "operationId": "completeUpload",
+        "summary": "Report that the file was sent",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The job that checks it. It is always the same one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}": {
+      "get": {
+        "operationId": "job",
+        "summary": "How far a job is",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/retry": {
+      "post": {
+        "operationId": "retryJob",
+        "summary": "Try a job again, under the rules of now",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/suppressions": {
+      "post": {
+        "operationId": "suppress",
+        "summary": "Keep files from being added automatically",
+        "description": "For librarians.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSuppression"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Suppression"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Its version, for `If-Match`",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/devices": {
+      "get": {
+        "operationId": "devices",
+        "summary": "Your reading devices",
+        "description": "For members.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Devices"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "operationId": "pairDevice",
+        "summary": "Finish pairing a device, after signing in at `/devices/pair`",
+        "description": "For members.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The password isn’t shown again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credentials"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Where it is",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "415": {
+            "$ref": "#/components/responses/415"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}": {
+      "delete": {
+        "operationId": "revokeDevice",
+        "summary": "Stop a device from working",
+        "description": "For members.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Your own text for this request. Sending it again within 24 hours returns the first answer.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Problem": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "`urn:library:problem:` and the code"
+          },
+          "title": {
+            "type": "string",
+            "description": "What went wrong, for people"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "invalid_syntax",
+              "unauthenticated",
+              "forbidden",
+              "not_found",
+              "method_not_allowed",
+              "not_acceptable",
+              "conflict",
+              "stale_revision",
+              "too_large",
+              "unsupported_type",
+              "validation_failed",
+              "revision_required",
+              "throttled",
+              "unavailable",
+              "internal_error",
+              "sign_in_failed"
+            ],
+            "description": "For programs. It never changes."
+          },
+          "correlationId": {
+            "type": "string",
+            "description": "Identifies the request in the library’s logs"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Where the wrong value is"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "message"
+              ]
+            }
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "description": "RFC 9457 problem details"
+      },
+      "Session": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "librarian": {
+            "type": "boolean"
+          },
+          "csrfToken": {
+            "type": "string",
+            "description": "Send it as `X-CSRF-Token`."
+          }
+        },
+        "required": [
+          "user",
+          "librarian",
+          "csrfToken"
+        ]
+      },
+      "WorkSummary": {
+        "type": "object",
+        "properties": {
+          "workId": {
+            "type": "string",
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "address": {
+            "type": "string",
+            "format": "uri"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "titleLanguage": {
+            "type": "string",
+            "description": "A BCP 47 tag, or nothing"
+          },
+          "creators": {
+            "type": "string"
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "ISO 639-2 codes"
+          },
+          "materials": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "yearFrom": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "yearTo": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Media types of the files"
+          },
+          "availability": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "published"
+            ]
+          },
+          "editions": {
+            "type": "integer"
+          },
+          "copies": {
+            "type": "integer",
+            "description": "How many copies are on a shelf"
+          },
+          "matched": {
+            "type": "string",
+            "enum": [
+              "",
+              "identifier",
+              "title",
+              "name",
+              "subject",
+              "description"
+            ],
+            "description": "Which part of the work the words were found in"
+          },
+          "cover": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "width": {
+                    "type": "integer"
+                  },
+                  "height": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "width",
+                  "height"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "The ID of a resource, such as `w3k9x…`"
+            },
+            "description": "The editions that fit"
+          }
+        },
+        "required": [
+          "workId",
+          "address",
+          "revision",
+          "title",
+          "subtitle",
+          "titleLanguage",
+          "creators",
+          "languages",
+          "materials",
+          "yearFrom",
+          "yearTo",
+          "formats",
+          "availability",
+          "state",
+          "editions",
+          "copies",
+          "matched",
+          "cover",
+          "instances"
+        ]
+      },
+      "SearchResults": {
+        "type": "object",
+        "properties": {
+          "works": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkSummary"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cursor of the next page"
+          },
+          "facets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "filter": {
+                  "type": "string"
+                },
+                "values": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              },
+              "required": [
+                "filter",
+                "values"
+              ]
+            }
+          }
+        },
+        "required": [
+          "works",
+          "total",
+          "next",
+          "facets"
+        ]
+      },
+      "Device": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "type": "string",
+            "description": "When it stops working if nobody uses it"
+          },
+          "revoked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "createdAt",
+          "lastUsedAt",
+          "expiresAt",
+          "revoked"
+        ]
+      },
+      "Devices": {
+        "type": "object",
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            }
+          },
+          "pairing": {
+            "type": "boolean",
+            "description": "Whether new devices can be added"
+          }
+        },
+        "required": [
+          "devices",
+          "pairing"
+        ]
+      },
+      "Credentials": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "description": "Shown only this once"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "password"
+        ]
+      },
+      "Job": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "retry_wait",
+              "failed",
+              "partial",
+              "done"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it failed or waits, or nothing"
+          },
+          "result": {
+            "description": "What came of it, which depends on the kind"
+          },
+          "correlationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "nextAttemptAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "canRetry": {
+            "type": "boolean"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "matched",
+                    "no_match",
+                    "retry_wait",
+                    "failed",
+                    "skipped"
+                  ],
+                  "description": "`no_match` means that the source answered. `retry_wait` and `failed` mean that it didn’t."
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "proposalId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "proposalIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              },
+              "required": [
+                "provider",
+                "state",
+                "reason",
+                "proposalId",
+                "proposalIds"
+              ]
+            },
+            "description": "For lookups"
+          },
+          "proposals": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "For lookups: what the sources know, with where it comes from"
+          },
+          "canSaveManually": {
+            "type": "boolean",
+            "description": "For lookups: saving never waits for a source"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "state",
+          "attempts",
+          "reason",
+          "result",
+          "correlationId",
+          "createdAt",
+          "nextAttemptAt",
+          "canRetry"
+        ]
+      },
+      "Location": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sortKey": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "scanCode": {
+            "type": "string",
+            "description": "What its label says"
+          },
+          "intake": {
+            "type": "boolean",
+            "description": "Whether new copies without a shelf start here"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string",
+            "description": "Its name after those of the locations that it is in"
+          },
+          "copies": {
+            "type": "integer"
+          },
+          "depth": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "parentId",
+          "code",
+          "name",
+          "sortKey",
+          "active",
+          "scanCode",
+          "intake",
+          "version",
+          "path",
+          "copies",
+          "depth"
+        ]
+      },
+      "Copy": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "instanceId": {
+            "type": "string",
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "workId": {
+            "type": "string",
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "title": {
+            "type": "string"
+          },
+          "barcode": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "intake",
+              "shelved",
+              "missing",
+              "repair",
+              "withdrawn"
+            ]
+          },
+          "condition": {
+            "type": "string"
+          },
+          "locationId": {
+            "type": "string",
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "location": {
+            "type": "string"
+          },
+          "locationCode": {
+            "type": "string"
+          },
+          "shelfMark": {
+            "type": "string"
+          },
+          "staffNote": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "instanceId",
+          "workId",
+          "title",
+          "barcode",
+          "state",
+          "condition",
+          "locationId",
+          "location",
+          "locationCode",
+          "shelfMark",
+          "staffNote",
+          "version"
+        ]
+      },
+      "Stocktake": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "locationId": {
+            "type": "string",
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "location": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "closed",
+              "abandoned"
+            ]
+          },
+          "openedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openedAt": {
+            "type": "string"
+          },
+          "closedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected": {
+            "type": "integer"
+          },
+          "scans": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "locationId",
+          "location",
+          "state",
+          "openedAt",
+          "closedAt",
+          "expected",
+          "scans"
+        ]
+      },
+      "Report": {
+        "type": "object",
+        "properties": {
+          "stocktake": {
+            "$ref": "#/components/schemas/Stocktake"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "finding": {
+                  "type": "string",
+                  "enum": [
+                    "match",
+                    "duplicate",
+                    "unknown",
+                    "unexpected",
+                    "absent",
+                    "moved"
+                  ]
+                },
+                "barcode": {
+                  "type": "string"
+                },
+                "copyId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The ID of a resource, such as `w3k9x…`"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Send it with the correction."
+                },
+                "listed": {
+                  "type": "string",
+                  "description": "Where the library thinks it is"
+                },
+                "found": {
+                  "type": "string",
+                  "description": "Where it was scanned"
+                },
+                "foundId": {
+                  "type": "string"
+                },
+                "correction": {
+                  "type": "string",
+                  "enum": [
+                    "",
+                    "missing",
+                    "move"
+                  ],
+                  "description": "What closing can correct"
+                },
+                "outcome": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "finding",
+                "barcode",
+                "copyId",
+                "title",
+                "version",
+                "listed",
+                "found",
+                "foundId",
+                "correction",
+                "outcome"
+              ]
+            }
+          }
+        },
+        "required": [
+          "stocktake",
+          "rows"
+        ]
+      },
+      "Scanned": {
+        "type": "object",
+        "properties": {
+          "barcode": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "shelf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ID of the shelf, if this was a shelf’s label"
+          },
+          "shelfPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "barcode",
+          "title",
+          "message",
+          "shelf",
+          "shelfPath"
+        ]
+      },
+      "RowResult": {
+        "type": "object",
+        "properties": {
+          "barcode": {
+            "type": "string"
+          },
+          "copyId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "problem": {
+            "type": "string",
+            "description": "Empty if it worked"
+          }
+        },
+        "required": [
+          "barcode",
+          "copyId",
+          "problem"
+        ]
+      },
+      "Upload": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "book",
+              "cover",
+              "rdf",
+              "copies",
+              "moves"
+            ]
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "instanceId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "fileName": {
+            "type": "string"
+          },
+          "maxSize": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "checking",
+              "needs_review",
+              "accepted",
+              "rejected",
+              "expired"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "result": {
+            "type": "string",
+            "description": "The ID of the file, cover or import that it became"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "form": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "format": "uri"
+              },
+              "fields": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "action",
+              "fields"
+            ],
+            "description": "Only in the answer to the request. Post the fields and then the file, as `file`, in a multipart form."
+          }
+        },
+        "required": [
+          "id",
+          "actor",
+          "purpose",
+          "mediaType",
+          "instanceId",
+          "fileName",
+          "maxSize",
+          "state",
+          "reason",
+          "size",
+          "result",
+          "createdAt",
+          "expiresAt",
+          "warnings"
+        ]
+      },
+      "Import": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "rdf",
+              "copies",
+              "moves"
+            ]
+          },
+          "format": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "staged",
+              "rejected",
+              "committed",
+              "discarded"
+            ]
+          },
+          "preview": {
+            "type": "object",
+            "description": "What would happen, with every problem"
+          },
+          "results": {
+            "description": "What happened"
+          },
+          "digest": {
+            "type": "string",
+            "description": "SHA-256 of the file. Send it to confirm exactly this one."
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "format",
+          "state",
+          "preview",
+          "results",
+          "digest",
+          "createdAt"
+        ]
+      },
+      "Export": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "jobId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "jobId",
+          "kind",
+          "mediaType",
+          "fileName"
+        ]
+      },
+      "Suppression": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "work",
+              "edition"
+            ]
+          },
+          "workId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sourceEdition": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "startsAt": {
+            "type": "string"
+          },
+          "endsAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "workId",
+          "provider",
+          "sourceEdition",
+          "reason",
+          "version",
+          "startsAt",
+          "endsAt"
+        ]
+      },
+      "CreatedWork": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "address": {
+            "type": "string",
+            "format": "uri"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "instances": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "description": "The ID of a resource, such as `w3k9x…`"
+            },
+            "description": "The new editions by the names in the request, or as `edition`"
+          },
+          "copies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Copy"
+            }
+          },
+          "job": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "id",
+          "address",
+          "revision",
+          "instances",
+          "copies",
+          "job"
+        ],
+        "description": "`job` looks for a file, if publishing started that."
+      },
+      "Changed": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Nothing if the change was only checked"
+          },
+          "created": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "description": "The ID of a resource, such as `w3k9x…`"
+            }
+          },
+          "works": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "The ID of a resource, such as `w3k9x…`"
+            }
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "What keeps drafts from being published"
+          }
+        },
+        "required": [
+          "revision",
+          "created",
+          "works",
+          "problems"
+        ]
+      },
+      "LookupRequest": {
+        "type": "object",
+        "properties": {
+          "identifier": {
+            "type": "object",
+            "properties": {
+              "scheme": {
+                "type": "string",
+                "enum": [
+                  "isbn",
+                  "lccn",
+                  "doi",
+                  "openlibrary",
+                  "wikidata",
+                  "lc",
+                  "gutenberg"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "scheme",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "title": {
+            "type": "string"
+          },
+          "creator": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string",
+            "description": "An ISO 639-2 code or BCP 47 tag"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "openlibrary",
+                "lc",
+                "wikidata"
+              ]
+            }
+          }
+        },
+        "description": "An identifier, or else a title",
+        "additionalProperties": false
+      },
+      "NewCopy": {
+        "type": "object",
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "The ID or address of the edition. In a new work, the name of one of its editions."
+          },
+          "barcode": {
+            "type": "string",
+            "description": "Made up if it’s missing"
+          },
+          "location": {
+            "type": "string",
+            "description": "The scan code or ID of a location"
+          },
+          "shelfMark": {
+            "type": "string"
+          },
+          "condition": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string",
+            "description": "For librarians"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "",
+              "intake",
+              "shelved"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewWork": {
+        "type": "object",
+        "properties": {
+          "publish": {
+            "type": "boolean",
+            "description": "Whether members may see it at once"
+          },
+          "description": {
+            "$ref": "#/components/schemas/Description"
+          },
+          "digital": {
+            "type": "boolean",
+            "description": "Whether the edition of the description is digital"
+          },
+          "proposal": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The proposal that the description comes from"
+          },
+          "graph": {
+            "type": "object",
+            "properties": {
+              "create": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/NewResource"
+                }
+              },
+              "add": {
+                "type": "string",
+                "description": "N-Triples. New resources are `urn:new:` and their name."
+              }
+            },
+            "required": [
+              "create",
+              "add"
+            ],
+            "additionalProperties": false
+          },
+          "copies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NewCopy"
+            }
+          },
+          "explanation": {
+            "type": "string"
+          }
+        },
+        "description": "Either a description or a graph",
+        "additionalProperties": false
+      },
+      "NewResource": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "work",
+              "instance",
+              "hub",
+              "agent",
+              "subject",
+              "series"
+            ]
+          },
+          "parent": {
+            "type": "string",
+            "description": "The work of an edition, as an ID or `urn:new:` and a name"
+          },
+          "publish": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "Description": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "title_language": {
+            "type": "string",
+            "description": "A BCP 47 tag"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "contributors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Such as `Austen, Jane`"
+                },
+                "dates": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string",
+                  "description": "A MARC relator code, such as `aut`"
+                },
+                "uri": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "summary": {
+            "type": "string"
+          },
+          "subjects": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "publisher": {
+            "type": "string"
+          },
+          "place": {
+            "type": "string"
+          },
+          "published": {
+            "type": "string",
+            "description": "As an EDTF date"
+          },
+          "identifiers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "scheme": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "The fields of the form. The ones here are the most common."
+      },
+      "ChangeSet": {
+        "type": "object",
+        "properties": {
+          "resources": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "The resources to change, with the revisions that the change is based on"
+          },
+          "create": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NewResource"
+            }
+          },
+          "add": {
+            "type": "string",
+            "description": "N-Triples"
+          },
+          "remove": {
+            "type": "string",
+            "description": "N-Triples"
+          },
+          "explanation": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "object"
+          },
+          "validateOnly": {
+            "type": "boolean",
+            "description": "Only say what would happen"
+          }
+        },
+        "description": "All of it happens, or nothing",
+        "additionalProperties": false
+      },
+      "NewUpload": {
+        "type": "object",
+        "properties": {
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "book",
+              "cover",
+              "rdf",
+              "copies",
+              "moves"
+            ]
+          },
+          "mediaType": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "description": "In bytes",
+            "minimum": 1
+          },
+          "fileName": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string",
+            "description": "The edition of a book or cover"
+          }
+        },
+        "required": [
+          "purpose",
+          "mediaType",
+          "size"
+        ],
+        "additionalProperties": false
+      },
+      "NewLocation": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "sortKey": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": "string",
+            "description": "Empty for none"
+          },
+          "scanCode": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean",
+            "description": "Retire a location by turning this off."
+          },
+          "intake": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Moves": {
+        "type": "object",
+        "properties": {
+          "destination": {
+            "type": "string",
+            "description": "The scan code or ID of a location"
+          },
+          "copies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VersionedCopy"
+            },
+            "minItems": 1
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "destination",
+          "copies"
+        ],
+        "additionalProperties": false
+      },
+      "VersionedCopy": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The ID of a resource, such as `w3k9x…`"
+          },
+          "version": {
+            "type": "integer",
+            "description": "The version that you have seen"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "NewSuppression": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "const": "work"
+              },
+              "work": {
+                "type": "string",
+                "description": "The ID of a resource, such as `w3k9x…`"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "scope",
+              "work",
+              "reason"
+            ],
+            "description": "No files for a work",
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "const": "edition"
+              },
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "gutenberg",
+                  "lc_open_access"
+                ]
+              },
+              "sourceEdition": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "scope",
+              "provider",
+              "sourceEdition",
+              "reason"
+            ],
+            "description": "Never this edition of a source",
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "responses": {
+      "400": {
+        "description": "The request can’t be understood.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "401": {
+        "description": "Nobody is signed in.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "403": {
+        "description": "This isn’t allowed.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "404": {
+        "description": "It doesn’t exist, or you may not know about it.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "406": {
+        "description": "None of the types in `Accept` is available.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Something else is in the way.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "412": {
+        "description": "Someone has changed it since.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "415": {
+        "description": "Send JSON.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "422": {
+        "description": "Some values don’t fit. `errors` says which.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "example": {
+              "type": "urn:library:problem:validation_failed",
+              "title": "Enter a name.",
+              "status": 422,
+              "code": "validation_failed",
+              "correlationId": "5f0c1f4e-5b0e-4a39-9d4c-0d3c1b8b3a11",
+              "errors": [
+                {
+                  "path": "name",
+                  "message": "Enter a name."
+                }
+              ]
+            }
+          }
+        }
+      },
+      "428": {
+        "description": "Send `If-Match`.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "503": {
+        "description": "Something that this needs doesn’t work now.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Problem": {
+        "description": "Anything else that went wrong",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-session"
+      },
+      "csrf": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CSRF-Token",
+        "description": "Only for requests that change something"
+      }
+    }
+  }
+}

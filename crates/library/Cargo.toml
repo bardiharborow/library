@@ -13,25 +13,40 @@ name = "server"
 path = "src/main.rs"
 
 [dependencies]
+# Without its `store` module, which would need libpq.
+bibframe_diesel = { path = "../bibframe_diesel", default-features = false }
+
+aes-gcm = "0.11"
 anyhow = "1.0"
 askama = "0.16.1"
 axum = { version = "0.8", features = ["macros", "multipart"] }
 axum-extra = { version = "0.12", features = ["cookie"] }
 base64 = "0.23.1"
 bb8 = "0.9"
+bytes = "1"
+bzip2 = "0.6"
+# Only for the types that openidconnect needs
+chrono = { version = "0.4", default-features = false, features = ["now"] }
+csv = "1.4"
 diesel = { version = "2.4", features = ["postgres_backend", "serde_json", "time", "uuid"] }
 diesel-async = { version = "0.10", features = ["bb8", "migrations", "postgres"] }
 diesel_migrations = "2.4"
 dotenvy = "0.15"
 futures-util = "0.3.34"
 hmac = "0.13"
+http-body-util = "0.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+flate2 = "1.1"
+lopdf = { version = "0.48", default-features = false }
 object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
 openidconnect = { version = "4.1.1", default-features = false }
+oxrdf = { version = "0.3.6", features = ["rdfc-10"] }
+oxrdfio = "0.2.8"
 percent-encoding = "2.3.2"
-quick-xml = "0.43.0"
+quick-xml = { version = "0.43.0", features = ["serialize"] }
 rand = "0.10.5"
-reqwest = { version = "0.13.6", default-features = false, features = ["rustls", "http2", "charset", "gzip", "json", "query"] }
+reqwest = { version = "0.13.6", default-features = false, features = ["rustls", "http2", "charset", "gzip", "json", "query", "stream"] }
+rlimit = "0.12"
 rmcp = { version = "3.17.1", default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }
 schemars = { version = "1", features = ["uuid1"] }
 sentry = { version = "0.49", default-features = false, features = [
@@ -47,21 +62,27 @@ sentry = { version = "0.49", default-features = false, features = [
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11.3"
+sparesults = "0.3.6"
+spareval = "0.2.10"
+spargebra = "0.4.9"
+tar = { version = "0.4", default-features = false }
+tempfile = "3.27"
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "macros", "parsing", "serde"] }
-tokio = { version = "1.55", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.55", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 tokio-postgres-rustls = { version = "0.14", features = ["aws-lc-rs", "native-certs"] }
+tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["catch-panic", "request-id", "timeout", "trace", "util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = "2.5.9"
-uuid = { version = "1.30", features = ["serde"] }
+uuid = { version = "1.30", features = ["serde", "v4"] }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
-http-body-util = "0.1"
 sentry = { version = "0.49", default-features = false, features = ["test"] }
 tokio = { version = "1.55", features = ["test-util"] }
 

@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Statements about {{ title }}{% endblock %}
+{% block main %}
+<h1>Statements about <bdi dir="auto">{{ title }}</bdi></h1>
+<p>{{ entity.kind.label() }} <code>{{ entity.id }}</code>, {{ entity.state.key() }}. <a href="/id/{{ entity.id }}">Page</a> · <a href="/graph/{{ entity.id }}/history">History</a> · <a href="/vocabulary">Look up classes and properties</a></p>
+{% call f::summary(errors) %}{% endcall %}
+{% if !notice.is_empty() %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{% if !problems.is_empty() %}<div class="notice"><p>Publishing needs this:</p><ul>{% for p in problems %}<li>{{ p.message }} <small>({{ p.shape }}, {{ p.path }})</small></li>{% endfor %}</ul></div>{% endif %}
+<p class="hint">Properties and classes can be shortened, such as bf:title. Text can have a language tag, such as en, or a datatype, such as xsd:date. Other addresses are kept as they are, and never fetched.</p>
+<form method="post" action="/graph/{{ entity.id }}" class="statements">
+{% call f::csrf(shell) %}{% endcall %}<input type="hidden" name="revision" value="{{ revision }}">
+<p><button class="quiet" name="action" value="check">Check without saving</button></p>
+<datalist id="properties">{% for t in properties %}<option value="{{ t.name }}">{{ t.label }}</option>{% endfor %}</datalist>
+<datalist id="classes">{% for t in classes %}<option value="{{ t.name }}">{{ t.label }}</option>{% endfor %}</datalist>
+{% for s in self.sections() %}
+<fieldset><legend><bdi dir="auto">{{ s.title }}</bdi>{% if s.subject.starts_with("_:") %} <small class="code">{{ s.subject }}</small>{% endif %}</legend>
+{% for (i, r) in s.rows %}
+<div class="statement" role="group" aria-label="Statement {{ loop.index }} of {{ s.title }}">
+<input type="hidden" name="subject" value="{{ r.subject }}">
+<div><label for="property-{{ i }}">Property{% if !r.property_label().is_empty() %} <small>{{ r.property_label() }}</small>{% endif %}</label><input class="code" id="property-{{ i }}" name="property" value="{{ r.property }}" list="properties" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"{% if !self.error(i, "property").is_empty() %} aria-invalid="true" aria-describedby="property-{{ i }}-error"{% endif %}>{% if !self.error(i, "property").is_empty() %}<p class="error" id="property-{{ i }}-error">{{ self.error(i, "property") }}</p>{% endif %}</div>
+<div><label for="kind-{{ i }}">Value is</label><select id="kind-{{ i }}" name="kind"><option value="text"{% if r.kind == "text" %} selected{% endif %}>text</option><option value="address"{% if r.kind == "address" %} selected{% endif %}>an address</option><option value="node"{% if r.kind == "node" %} selected{% endif %}>a part below</option></select></div>
+<div class="wide"><label for="value-{{ i }}">Value</label>{% if r.value.contains("\n") || r.value.len() > 80 %}<textarea id="value-{{ i }}" name="value" rows="4" dir="auto"{% if !self.error(i, "value").is_empty() %} aria-invalid="true" aria-describedby="value-{{ i }}-error"{% endif %}>
+{{ r.value }}</textarea>{% else %}<input id="value-{{ i }}" name="value" value="{{ r.value }}" dir="auto"{% if r.property == "rdf:type" %} list="classes"{% endif %} autocomplete="off"{% if !self.error(i, "value").is_empty() %} aria-invalid="true" aria-describedby="value-{{ i }}-error"{% endif %}>{% endif %}{% if !self.error(i, "value").is_empty() %}<p class="error" id="value-{{ i }}-error">{{ self.error(i, "value") }}</p>{% endif %}</div>
+<div><label for="detail-{{ i }}">Language or datatype</label><input class="code" id="detail-{{ i }}" name="detail" value="{{ r.detail }}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"{% if !self.error(i, "detail").is_empty() %} aria-invalid="true" aria-describedby="detail-{{ i }}-error"{% endif %}>{% if !self.error(i, "detail").is_empty() %}<p class="error" id="detail-{{ i }}-error">{{ self.error(i, "detail") }}</p>{% endif %}</div>
+<div class="inline">{% if r.is_list_item() %}<button class="quiet" name="action" value="up {{ i }}" aria-label="Move {{ r.value }} up">Move up</button>{% endif %}<button class="quiet" name="action" value="remove {{ i }}" aria-label="Remove {{ r.property }} {{ r.value }}">Remove</button></div>
+</div>
+{% endfor %}
+<p class="actions"><button class="quiet" name="action" value="add {{ s.subject }}">Add a statement</button> <button class="quiet" name="action" value="nest {{ s.subject }}">Add a part</button></p>
+</fieldset>
+{% endfor %}
+{% call f::text(errors, "explanation", "What you changed and why", "Shown in the history.", explanation, false) %}{% endcall %}
+<button name="action" value="save">Save</button>
+</form>
+{% endblock %}

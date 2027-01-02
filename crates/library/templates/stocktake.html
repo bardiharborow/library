@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Stocktake of {{ stocktake.location }}{% endblock %}
+{% block at_inventory %}aria-current="page"{% endblock %}
+{% block main %}
+{% let open = stocktake.state == "open" %}
+<h1>Stocktake of <bdi dir="auto">{{ stocktake.location }}</bdi></h1>
+<p>Started {{ stocktake.opened_at|moment }}{% if let Some(by) = stocktake.opened_by %} by {{ by }}{% endif %}.{% if let Some(at) = stocktake.closed_at %} Ended {{ at|moment }}.{% endif %} {{ stocktake.scans }} scans, {{ stocktake.expected }} copies expected. <a href="/stocktakes/{{ stocktake.id }}/report.csv">Report as CSV</a></p>
+{% if !notice.is_empty() %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{% if open %}
+<form method="post" action="/stocktakes/{{ stocktake.id }}/scans" data-scans>{% call f::hidden(shell) %}{% endcall %}<input type="hidden" name="shelf" value="{{ shelf }}">
+{% if !shelf_path.is_empty() %}<p>At <strong dir="auto">{{ shelf_path }}</strong></p>{% endif %}
+<div class="field"><label for="code">Scan a book, or the label of the next shelf</label>{% for e in errors %}<p class="error" id="code-error">{{ e.message }}</p>{% endfor %}<div class="inline"><input class="code" id="code" name="code" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" autofocus required{% if !errors.is_empty() %} aria-invalid="true" aria-describedby="code-error"{% endif %}><button>Record</button></div></div></form>
+{% endif %}
+<form method="post" action="/stocktakes/{{ stocktake.id }}/close">{% call f::hidden(shell) %}{% endcall %}
+{% for finding in Finding::ALL %}{% let rows = report.of(finding) %}{% if !rows.is_empty() %}
+<div class="table" tabindex="0" role="region" aria-labelledby="f{{ loop.index }}"><table><caption id="f{{ loop.index }}">{{ finding.label() }}: {{ rows.len() }}</caption><thead><tr><th scope="col">Barcode</th><th scope="col">Title</th><th scope="col">Listed in</th><th scope="col">Found in</th><th scope="col">{% if open %}Correct it{% else %}Outcome{% endif %}</th></tr></thead><tbody>
+{% for r in rows %}<tr><th scope="row" class="code">{{ r.barcode }}</th><td dir="auto">{{ r.title }}</td><td dir="auto">{{ r.listed }}</td><td dir="auto">{{ r.found }}</td><td>{% if !open %}{{ r.outcome }}{% else if let (Some(id), Some(version)) = (r.copy_id.clone(), r.version) %}{% if !r.correction.is_empty() %}<label><input type="checkbox" name="correct" value="{{ id }}:{{ version }}"> {% if r.correction == "missing" %}Mark as missing{% else %}Move here{% endif %}<span class="hidden"> {{ r.barcode }}</span></label>{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% endif %}{% endfor %}
+{% if open %}<p>Only the corrections that you check are made. Everything else stays as it is, and is in the report.</p><button>End the stocktake</button>{% endif %}
+</form>
+{% if open %}<form method="post" action="/stocktakes/{{ stocktake.id }}/abandon">{% call f::hidden(shell) %}{% endcall %}<button class="quiet">Abandon it without a result</button></form>{% endif %}
+{% endblock %}

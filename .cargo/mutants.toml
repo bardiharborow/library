@@ -25,9 +25,9 @@ exclude_re = [
     # Makes no difference, because setting the timeout to its current value does nothing.
     'replace < with <= in Deadline::',
     # Run forever. The tests call what they repeat.
-    'src/jobs\.rs.* (work|keep_house|keep_lease)\b',
+    'src/worker/(mod|schedule)\.rs.* (run|work)\b',
     # Make no difference, because pictures of exactly the largest size, and square ones, come out the same.
-    'src/covers\.rs.* replace > with >= in convert_now',
+    'src/processor/picture\.rs.* replace > with >= in convert\b',
     # Only logs a warning, which isn't reported.
     'delete match arm Self::BodyTimeout in .*into_response',
 ]

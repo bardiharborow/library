@@ -1,83 +1,76 @@
 {% extends "base.html" %}
 {% import "art.html" as a %}
-{% block title %}{{ record.full_title() }}{% endblock %}
+{% import "forms.html" as f %}
+{% block title %}{{ work.title() }}{% endblock %}
+{% block head %}<link rel="alternate" type="text/turtle" href="/id/{{ work.entity.id }}?format=ttl">
+<link rel="alternate" type="application/ld+json" href="/id/{{ work.entity.id }}?format=jsonld">{% endblock %}
+{% block at_books %}aria-current="page"{% endblock %}
 {% block main %}
-{% let title = record.full_title() %}
+{% let id = work.entity.id.as_str() %}
+{% if work.is_draft() %}<p class="notice"><strong>Draft.</strong> Members can’t see this. <a href="/works/{{ id }}/edit{% if let Some(first) = work.editions.first() %}?edition={{ first.entity.id }}{% endif %}">Complete and publish it</a></p>{% endif %}
+{% if work.entity.state == crate::graph::State::Retired %}<p class="notice"><strong>Retired.</strong> Members can’t see this. To bring it back, undo that change in the <a href="/graph/{{ id }}/history">history</a>.</p>{% endif %}
 <div class="work">
-{% call a::art(cover, id, title, "Cover", false, true) %}{% endcall %}
+{% call a::art(work.cover, id, work.title(), "", false, true) %}{% endcall %}
 <div>
-<h1 {% if !language_tag.is_empty() %}lang="{{ language_tag }}"{% endif %}>{{ title }}{% if !record.subtitle.is_empty() %}<span class="subtitle">: {{ record.subtitle }}</span>{% endif %}</h1>
-{% if !contributors.is_empty() %}
-<p class="by">{% for c in contributors %}{% if !loop.first %}; {% endif %}<a href="/agents/{{ c.id }}">{{ c.name }}</a>{% if c.note != "author" %} ({{ c.note }}){% endif %}{% endfor %}</p>
-{% endif %}
-{% for line in record.summary.lines() %}<p>{{ line }}</p>{% endfor %}
+<h1><bdi dir="auto"{% if !work.language().is_empty() %} lang="{{ work.language() }}"{% endif %}>{{ work.title() }}{% if !work.record.subtitle.is_empty() %}<span class="subtitle">: {{ work.record.subtitle }}</span>{% endif %}</bdi></h1>
+{% if !work.people.is_empty() %}<ul class="by">{% for p in work.people %}<li>{% if p.id.is_empty() %}<bdi dir="auto">{{ p.name }}</bdi>{% else %}<a href="/search?creator={{ p.id }}" dir="auto"{% if !p.language.is_empty() %} lang="{{ p.language }}"{% endif %}>{{ p.name }}</a>{% endif %}{% if !p.role.is_empty() %} <small>{{ p.role }}</small>{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if work.has_files() %}<p class="actions">{% for e in work.editions %}{% for file in e.files %}{% if file.state == "active" %}<a class="button" href="/files/{{ file.id }}" download>Download {{ crate::catalogue::search::format_label(file.media_type) }}<span class="hidden"> of {{ e.heading() }}</span></a>{% endif %}{% endfor %}{% endfor %}</p>
+{% else %}<p>No digital copy available.</p>{% endif %}
+{% if !work.record.summary.is_empty() %}<p class="summary-text" dir="auto">{{ work.record.summary }}</p>{% endif %}
 <dl>
-  {% if !record.hub.is_empty() %}<dt>Original title</dt><dd>{{ record.hub }}</dd>{% endif %}
-  {% if !record.variant_titles.is_empty() %}<dt>Other titles</dt><dd>{{ record.variant_titles|join("; ") }}</dd>{% endif %}
-  {% if !languages.is_empty() %}<dt>Language</dt><dd>{% for (code, name) in languages %}{% if !loop.first %}, {% endif %}<a href="https://id.loc.gov/vocabulary/languages/{{ code }}" rel="noreferrer">{{ name }}</a>{% endfor %}</dd>{% endif %}
-  {% if !record.contents.is_empty() %}<dt>Content</dt><dd>{{ self.contents() }}</dd>{% endif %}
-  {% for c in record.classifications %}<dt>{% if c.scheme == "lcc" %}Library of Congress class{% else if c.scheme == "ddc" %}Dewey class{% else %}{{ c.scheme|upper }}{% endif %}</dt><dd>{{ c.number() }}</dd>{% endfor %}
-  {% if !genres.is_empty() %}<dt>Genres</dt><dd><ul class="tags">{% for s in genres %}<li><a href="/subjects/{{ s.id }}">{{ s.name }}</a></li>{% endfor %}</ul></dd>{% endif %}
-  {% if !subjects.is_empty() %}<dt>Subjects</dt><dd><ul class="tags">{% for s in subjects %}<li><a href="/subjects/{{ s.id }}">{{ s.name }}</a></li>{% endfor %}</ul></dd>{% endif %}
-  {% if !versions.is_empty() %}<dt>Other versions</dt><dd><ul class="tags">{% for v in versions %}<li><a href="/works/{{ v.id }}">{{ v.title }}</a>{% if !v.language.is_empty() %} ({{ v.language }}){% endif %}</li>{% endfor %}</ul></dd>{% endif %}
-  {% for r in related %}<dt>{{ r.label }}</dt><dd>{% if let Some(work) = r.work %}<a href="/works/{{ work }}">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}</dd>{% endfor %}
+{% if !work.record.languages.is_empty() %}<dt>Language</dt><dd>{% for (code, name) in work.languages() %}{% if !loop.first %}, {% endif %}<a href="/search?language={{ code }}">{{ name }}</a>{% endfor %}</dd>{% endif %}
+{% if !work.record.variant_titles.is_empty() %}<dt>Other titles</dt><dd>{% for t in work.record.variant_titles %}<div dir="auto">{{ t }}</div>{% endfor %}</dd>{% endif %}
+{% if !work.record.hub.is_empty() %}<dt>Original title</dt><dd dir="auto">{{ work.record.hub }}</dd>{% endif %}
+{% if !work.subjects.is_empty() %}<dt>Subjects</dt><dd><ul class="tags">{% for s in work.subjects %}<li><a href="/search?subject={{ s.id }}" dir="auto"{% if !s.language.is_empty() %} lang="{{ s.language }}"{% endif %}>{{ s.name }}</a></li>{% endfor %}</ul></dd>{% endif %}
+{% for r in work.related %}<dt>{{ r.label }}</dt><dd>{% if let Some(to) = r.id %}<a href="/id/{{ to }}" dir="auto"{% if !r.language.is_empty() %} lang="{{ r.language }}"{% endif %}>{{ r.title }}</a>{% else %}<bdi dir="auto">{{ r.title }}</bdi>{% endif %}</dd>{% endfor %}
+{% if !work.versions.is_empty() %}<dt>Translations and other versions</dt><dd><ul>{% for v in work.versions %}<li><a href="/id/{{ v.id.as_deref().unwrap_or_default() }}" dir="auto"{% if !v.language.is_empty() %} lang="{{ v.language }}"{% endif %}>{{ v.title }}</a> <small>{{ v.label }}</small></li>{% endfor %}</ul></dd>{% endif %}
+{% if !collections.is_empty() %}<dt>Collections</dt><dd><ul class="tags">{% for c in collections %}<li><a href="/search?collection={{ c.id }}" dir="auto">{{ c.name }}</a></li>{% endfor %}</ul></dd>{% endif %}
 </dl>
 </div>
 </div>
+{% if let Some(staff) = staff %}
+<section aria-labelledby="staff">
+<h2 id="staff">For librarians</h2>
+<p class="actions"><a class="button quiet" href="/works/{{ id }}/edit">Edit the work</a> <a href="/add?work={{ id }}">Add another edition</a> <a href="/graph/{{ id }}">All statements</a> <a href="/graph/{{ id }}/history">History</a> <a href="/graph/{{ id }}/merge">Merge a duplicate</a> <a href="/graph/{{ id }}/retire">Retire</a></p>
+<p>{% if staff.targets.is_empty() %}No digital copy is being looked for.{% else %}{% for t in staff.targets %}Digital copy{% if staff.targets.len() > 1 %} ({{ t.language }}){% endif %}: <strong>{{ t.state_label() }}</strong>{% if !t.reason.is_empty() %} – {{ t.reason }}{% endif %} {% endfor %}{% endif %} <a href="/works/{{ id }}/acquisition">{% if staff.decisions > 0 %}Decide about {{ staff.decisions }}{% else %}Details{% endif %}</a></p>
+{% if staff.suggestions > 0 %}<p class="notice">Other catalogues say more about this. <a href="/works/{{ id }}/suggestions">Compare {{ staff.suggestions }} description{{ staff.suggestions|pluralize }}</a></p>{% endif %}
+{% if !staff.all_collections.is_empty() %}<details><summary>Collections</summary>
+<form method="post" action="/works/{{ id }}/collections">{% call f::hidden(shell) %}{% endcall %}
+<fieldset class="options"><legend>Show this work in</legend>{% for c in staff.all_collections %}<label><input type="checkbox" name="collection" value="{{ c.id }}"{% if self.in_collection(c.id) %} checked{% endif %}> {{ c.name }}{% if c.librarians_only %} (hides it from members){% endif %}</label>{% endfor %}</fieldset>
+<button class="quiet">Save collections</button></form></details>{% endif %}
+<p>As RDF: {% for format in crate::rdf::io::Format::ALL %}<a href="/id/{{ id }}?format={{ format.extension() }}">{{ format.label() }}</a> {% endfor %}</p>
+</section>
+{% endif %}
 <h2>Editions</h2>
-{% for edition in editions %}
-{% let r = edition.stored.record %}
-{% let edition_id = edition.stored.instance_id %}
-<article aria-labelledby="edition-{{ edition_id }}">
-  <h3 id="edition-{{ edition_id }}">{% if r.publisher.is_empty() && r.published.is_empty() %}Edition{% else %}{{ r.publisher }}{% if !r.publisher.is_empty() && !r.published.is_empty() %}, {% endif %}{{ r.published }}{% endif %}</h3>
-  {# The first one is already at the top. #}
-  {% if edition.stored.cover.is_some() && edition.stored.cover != cover %}{% call a::art(edition.stored.cover, id, title, "Cover", true, false) %}{% endcall %}{% endif %}
+{% if work.editions.is_empty() %}<p>The library hasn’t described an edition of this.</p>{% endif %}
+{% for e in work.editions %}
+{% let r = e.record %}
+{% let eid = e.entity.id.as_str() %}
+<article id="{{ eid }}" aria-labelledby="{{ eid }}-title">
+  <h3 id="{{ eid }}-title"><bdi dir="auto">{{ e.heading() }}</bdi>{% if e.is_draft() %} <small>Draft</small>{% endif %}</h3>
+  {% if e.cover.is_some() && e.cover != work.cover %}{% call a::art(e.cover, id, work.title(), "", true, false) %}{% endcall %}{% endif %}
   <dl>
-    {% if librarian %}<dt>ID</dt><dd>{{ edition_id }}</dd>{% endif %}
-    {% if !r.edition_title.is_empty() %}<dt>Title</dt><dd>{{ r.edition_title }}{% if !r.edition_subtitle.is_empty() %}: {{ r.edition_subtitle }}{% endif %}</dd>{% endif %}
-    {% if !r.carriers.is_empty() %}<dt>Type</dt><dd>{{ edition.carriers() }}</dd>{% endif %}
-    {% if !r.edition.is_empty() %}<dt>Edition</dt><dd>{{ r.edition }}</dd>{% endif %}
-    {% if !r.place.is_empty() %}<dt>Place</dt><dd>{{ r.place }}</dd>{% endif %}
-    {% if !r.extent.is_empty() %}<dt>Extent</dt><dd>{{ r.extent }}</dd>{% endif %}
+    {% if !r.edition_title.is_empty() %}<dt>Title</dt><dd dir="auto">{{ r.edition_title }}{% if !r.edition_subtitle.is_empty() %}: {{ r.edition_subtitle }}{% endif %}</dd>{% endif %}
+    {% if !r.carriers.is_empty() %}<dt>Kind</dt><dd>{{ e.carriers() }}</dd>{% endif %}
+    {% if !r.place.is_empty() %}<dt>Place</dt><dd dir="auto">{{ r.place }}</dd>{% endif %}
+    {% if !r.extent.is_empty() %}<dt>Extent</dt><dd dir="auto">{{ r.extent }}</dd>{% endif %}
     {% if !r.copyright.is_empty() %}<dt>Copyright</dt><dd>{{ r.copyright }}</dd>{% endif %}
-    {% for (kind, text) in edition.provisions() %}<dt>{{ kind }}</dt><dd>{{ text }}</dd>{% endfor %}
-    {% for s in edition.series %}<dt>Series</dt><dd><a href="/series/{{ s.id }}">{{ s.name }}</a>{% if !s.note.is_empty() %}, {{ s.note }}{% endif %}</dd>{% endfor %}
-    {% if !edition.contributors.is_empty() %}<dt>Contributors</dt><dd>{% for c in edition.contributors %}{% if !loop.first %}; {% endif %}<a href="/agents/{{ c.id }}">{{ c.name }}</a> ({{ c.note }}){% endfor %}</dd>{% endif %}
-    {% if !r.responsibility.is_empty() %}<dt>By</dt><dd>{{ r.responsibility }}</dd>{% endif %}
-    {% for i in r.identifiers %}<dt>{{ i.scheme|upper }}</dt><dd>{{ i.value }}{% if !i.qualifier.is_empty() %} ({{ i.qualifier }}){% endif %}{% if i.invalid %} (invalid){% endif %}</dd>{% endfor %}
+    {% for (s, number) in e.series %}<dt>Series</dt><dd><a href="/search?series={{ s.id }}" dir="auto">{{ s.name }}</a>{% if !number.is_empty() %}, {{ number }}{% endif %}</dd>{% endfor %}
+    {% for p in e.people %}<dt>{{ p.role }}</dt><dd><a href="/search?creator={{ p.id }}" dir="auto">{{ p.name }}</a></dd>{% endfor %}
+    {% if !r.responsibility.is_empty() %}<dt>Responsibility</dt><dd dir="auto">{{ r.responsibility }}</dd>{% endif %}
+    {% for i in r.identifiers %}{% if !i.invalid || shell.librarian() %}<dt>{{ i.scheme|upper }}</dt><dd>{{ i.value }}{% if !i.qualifier.is_empty() %} ({{ i.qualifier }}){% endif %}{% if i.invalid %} (invalid){% endif %}</dd>{% endif %}{% endfor %}
   </dl>
-  {% if !edition.files.is_empty() %}
-  <h4>Download</h4>
-  <ul>{% for f in edition.files %}<li><a href="/files/{{ f.id }}">{{ f.format }}, {{ f.size }}</a>{% if librarian && has_bucket %} (<a href="/files/{{ f.id }}/delete" aria-label="Delete {{ f.format }} ({{ f.size }})">delete</a>){% endif %}</li>{% endfor %}</ul>
+  {% if !e.files.is_empty() %}
+  <h4>Files</h4>
+  <ul class="files">{% for file in e.files %}<li>{% if file.state == "active" %}<a href="/files/{{ file.id }}" download>Download {{ crate::catalogue::search::format_label(file.media_type) }}</a>{% else %}{{ crate::catalogue::search::format_label(file.media_type) }} (<strong>{% if file.state == "withdrawn" %}withdrawn{% else %}withheld{% endif %}</strong>){% endif %}, {{ file.size|size }}{% if let Some((_, name)) = work.languages().first() %}, {{ name }}{% endif %}, from {{ file.source() }}{% if shell.librarian() %} – <a href="/assets/{{ file.id }}">Manage</a>{% endif %}</li>{% endfor %}</ul>
   {% endif %}
-  {% if !edition.copies.is_empty() %}
+  {% if !e.copies.is_empty() %}
   <h4>Copies</h4>
-  <ul>
-    {% for copy in edition.copies %}
-    <li>{% if !copy.item.call_number.is_empty() %}{{ copy.item.call_number }}, {% endif %}{% if !copy.item.location.is_empty() %}{{ copy.item.location }}, {% endif %}<strong>{{ copy.availability }}</strong>{% if librarian %} ({{ copy.item.barcode }}, <a href="/items/{{ copy.item.id }}/edit" aria-label="Edit copy {{ copy.item.barcode }}">edit</a>){% endif %}</li>
-    {% endfor %}
-  </ul>
+  <ul class="files">{% for c in e.copies %}<li><strong>{{ c.state_label() }}</strong>{% if c.state == "missing" %}, last in {{ c.location }}{% else if c.state == "shelved" %} in {{ c.location }}{% endif %}{% if !c.shelf_mark.is_empty() %}, <span class="code">{{ c.shelf_mark }}</span>{% endif %}{% if shell.librarian() %} – <a href="/copies/{{ c.id }}">{{ c.barcode }}</a>{% endif %}</li>{% endfor %}</ul>
   {% endif %}
-  <div class="actions">
-    {% if edition.hold == Hold::Possible %}<form method="post" action="/instances/{{ edition.stored.instance_id }}/hold"><button>Place a hold</button></form>{% endif %}
-    {% if edition.hold == Hold::Placed %}<a href="/account">You have a hold on this</a>{% endif %}
-    <a href="/instances/{{ edition.stored.instance_id }}/marcxml">MARCXML</a>
-    {% if librarian %}
-    <a href="/instances/{{ edition.stored.instance_id }}/edit">Edit</a>
-    <a href="/lookup?instance={{ edition.stored.instance_id }}">Look up</a>
-    <a href="/instances/{{ edition.stored.instance_id }}/items">Add a copy</a>
-    <a href="/instances/{{ edition.stored.instance_id }}/cover">{% if edition.stored.cover.is_some() %}Change the cover{% else %}Add a cover{% endif %}</a>
-    {% if has_bucket %}<a href="/files/upload?instance={{ edition.stored.instance_id }}">Upload a file</a>{% endif %}
-    {% endif %}
-  </div>
+  {% if let Some(staff) = staff %}
+  <p class="actions"><a href="/works/{{ id }}/edit?edition={{ eid }}">Edit</a>{% if !e.digital %} <a href="/instances/{{ eid }}/copies/new">Add a copy</a>{% endif %}{% if staff.has_bucket %}{% if e.digital %} <a href="/uploads/new?purpose=book&amp;instance={{ eid }}">Add a file</a>{% endif %} <a href="/uploads/new?purpose=cover&amp;instance={{ eid }}">{% if e.cover.is_some() %}Replace the cover{% else %}Add a cover{% endif %}</a>{% endif %} <a href="/graph/{{ eid }}">All statements</a> <a href="/graph/{{ eid }}/history">History</a> <a href="/instances/{{ eid }}/split">Move to another work</a> <a href="/graph/{{ eid }}/merge">Merge a duplicate</a> <a href="/graph/{{ eid }}/retire">Retire</a> <a href="/id/{{ eid }}?format=marcxml">MARCXML</a></p>
+  {% endif %}
 </article>
 {% endfor %}
-{% if librarian %}
-<p class="actions"><a href="/lookup?work={{ id }}">Look up another edition</a> <a href="/instances/new?work={{ id }}">Add another edition by hand</a></p>
-<details>
-  <summary>Delete this work</summary>
-  <p>This can’t be undone. All its editions are deleted too. Copies must be deleted first. Holds are canceled. Digital files stay in the bucket, and wait for review under “Files”.</p>
-  <form method="post" action="/works/{{ id }}/delete"><button class="danger">Delete</button></form>
-</details>
-{% endif %}
 {% endblock %}

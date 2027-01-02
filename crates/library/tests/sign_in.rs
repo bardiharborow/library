@@ -1,600 +1,456 @@
-//! Tests of signing in, against a small identity provider.
+//! Tests of signing in and of what it allows, against a small identity provider.
 
 #![cfg(test)]
+#![allow(
+    clippy::large_futures,
+    clippy::string_slice,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    clippy::as_conversions,
+    clippy::format_push_string,
+    clippy::format_collect,
+    clippy::items_after_statements,
+    reason = "these only matter outside tests"
+)]
 
 mod common;
+#[path = "common/provider.rs"]
+mod provider;
 
-use std::sync::{Arc, Mutex};
-
-use app::{AppState, Config, router};
+use app::{AppState, config::GroupSource, router, sql::sql};
 use axum::{
-    Form, Json, Router,
     body::Body,
-    extract::State,
-    http::{HeaderMap, Request, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::{get, post},
-};
-use base64::{
-    Engine,
-    prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD},
-};
-use openidconnect::{
-    JsonWebKeyId, PrivateSigningKey,
-    core::{CoreEdDsaPrivateSigningKey, CoreJwsSigningAlgorithm},
+    http::{Request, StatusCode, header},
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
-use common::{ORIGIN, Page, send, sign_in, test_config, test_state};
+use common::{Client, ORIGIN, csrf, send, sign_in, state_for, test_state};
+use provider::{Provider, Refresh, visit};
 
-/// What the provider does at its token endpoint.
-#[derive(Default)]
-struct Behaviour {
-    /// Replaces claims in the ID token. Null removes one.
-    claims: Value,
-    /// From the authorization request
-    challenge: String,
-    nonce: String,
-    wrong_key: bool,
-}
-
-#[derive(Clone)]
-struct Provider {
-    url: String,
-    keys: Arc<[CoreEdDsaPrivateSigningKey; 2]>,
-    behaviour: Arc<Mutex<Behaviour>>,
-}
-
-fn new_key() -> CoreEdDsaPrivateSigningKey {
-    // The start of every Ed25519 private key in PKCS #8 form.
-    let mut der = vec![48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32];
-    der.extend(rand::random::<[u8; 32]>());
-    let body = BASE64_STANDARD.encode(der);
-    let pem = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
-    let id = JsonWebKeyId::new("1".to_owned());
-    CoreEdDsaPrivateSigningKey::from_ed25519_pem(&pem, Some(id)).unwrap()
-}
-
-impl Provider {
-    async fn start() -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let provider = Self {
-            url: format!("http://{}", listener.local_addr().unwrap()),
-            keys: Arc::new([new_key(), new_key()]),
-            behaviour: Arc::default(),
-        };
-        let app = Router::new()
-            .route("/.well-known/openid-configuration", get(discovery))
-            .route("/keys", get(keys))
-            .route("/token", post(token))
-            .with_state(provider.clone());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        provider
-    }
-
-    fn config(&self) -> Config {
-        let mut config = test_config();
-        config.oidc.issuer.clone_from(&self.url);
-        config
-    }
-
-    fn set(&self, change: impl FnOnce(&mut Behaviour)) {
-        change(&mut self.behaviour.lock().unwrap());
+async fn client(state: &AppState, cookie: String) -> Client {
+    Client {
+        app: router(state.clone()),
+        csrf: csrf(state, &cookie).await,
+        cookie,
+        id: uuid::Uuid::nil(),
     }
 }
 
-async fn discovery(State(provider): State<Provider>) -> Json<Value> {
-    let url = &provider.url;
-    Json(json!({
-        "issuer": url,
-        "authorization_endpoint": format!("{url}/authorize"),
-        "token_endpoint": format!("{url}/token"),
-        "jwks_uri": format!("{url}/keys"),
-        "response_types_supported": ["code"],
-        "subject_types_supported": ["public"],
-        "id_token_signing_alg_values_supported": ["EdDSA"],
-    }))
-}
-
-async fn keys(State(provider): State<Provider>) -> Json<Value> {
-    Json(json!({"keys": [provider.keys[0].as_verification_key()]}))
-}
-
-async fn token(
-    State(provider): State<Provider>,
-    headers: HeaderMap,
-    Form(form): Form<std::collections::HashMap<String, String>>,
-) -> Response {
-    let behaviour = provider.behaviour.lock().unwrap();
-    let challenge = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(&form["code_verifier"]));
-    let client = format!("Basic {}", BASE64_STANDARD.encode("library:secret"));
-    if form["code"] != "good-code"
-        || challenge != behaviour.challenge
-        || headers[header::AUTHORIZATION] != client
-        || form["redirect_uri"] != format!("{ORIGIN}/auth/callback")
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid_grant"})),
-        )
-            .into_response();
-    }
-
-    let now = OffsetDateTime::now_utc().unix_timestamp();
-    let mut claims = json!({
-        "iss": provider.url, "sub": "123", "aud": "library", "iat": now, "exp": now + 60,
-        "nonce": behaviour.nonce, "name": "Ada", "email": "ada@example.com",
-    });
-    if let Value::Object(changes) = &behaviour.claims {
-        for (key, value) in changes {
-            claims[key] = value.clone();
-        }
-        claims.as_object_mut().unwrap().retain(|_, v| !v.is_null());
-    }
-    let encode = |value: Value| BASE64_URL_SAFE_NO_PAD.encode(value.to_string());
-    let message = format!(
-        "{}.{}",
-        encode(json!({"alg": "EdDSA", "kid": "1"})),
-        encode(claims)
-    );
-    let signature = provider.keys[usize::from(behaviour.wrong_key)]
-        .sign(&CoreJwsSigningAlgorithm::EdDsa, message.as_bytes())
+/// Makes what is known about everyone's groups older.
+async fn age_evidence(state: &AppState, hours: i32) {
+    let mut conn = state.db.get().await.unwrap();
+    sql("UPDATE grants SET evidence_at = now() - make_interval(hours => $1), retry_at = '-infinity'")
+        .bind(hours)
+        .run(&mut conn)
+        .await
         .unwrap();
-    let id_token = format!("{message}.{}", BASE64_URL_SAFE_NO_PAD.encode(signature));
-    Json(json!({"access_token": "a", "token_type": "Bearer", "id_token": id_token})).into_response()
-}
-
-/// Only the name and value of each cookie that a response sets.
-fn cookies(page: &Page) -> Vec<String> {
-    page.headers
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .map(|cookie| {
-            cookie
-                .to_str()
-                .unwrap()
-                .split(';')
-                .next()
-                .unwrap()
-                .to_owned()
-        })
-        .collect()
-}
-
-async fn visit(state: &AppState, path: &str, cookie: &str) -> Page {
-    let request = Request::get(path)
-        .header(header::COOKIE, cookie)
-        .header(header::ACCEPT, "text/html")
-        .body(Body::empty())
-        .unwrap();
-    Page::read(send(&router(state.clone()), request).await).await
-}
-
-/// Goes to the provider. Returns the state parameter and the cookie to come back with.
-async fn start(state: &AppState, provider: &Provider, next: &str) -> (String, String) {
-    let page = visit(state, &format!("/auth/login?next={next}"), "").await;
-    let location: url::Url = page.location().parse().unwrap();
-    assert!(
-        location
-            .as_str()
-            .starts_with(&format!("{}/authorize?", provider.url))
-    );
-    let query: std::collections::HashMap<_, _> = location.query_pairs().into_owned().collect();
-    assert_eq!(query["response_type"], "code");
-    assert_eq!(query["client_id"], "library");
-    assert_eq!(query["code_challenge_method"], "S256");
-    assert_eq!(query["scope"], "openid profile email");
-    assert_eq!(query["redirect_uri"], format!("{ORIGIN}/auth/callback"));
-    provider.set(|behaviour| {
-        behaviour.challenge.clone_from(&query["code_challenge"]);
-        behaviour.nonce.clone_from(&query["nonce"]);
-    });
-    (query["state"].clone(), cookies(&page).remove(0))
-}
-
-async fn finish(state: &AppState, provider: &Provider) -> Page {
-    let (token, cookie) = start(state, provider, "/account").await;
-    visit(
-        state,
-        &format!("/auth/callback?code=good-code&state={token}"),
-        &cookie,
-    )
-    .await
-}
-
-fn session(page: &Page) -> String {
-    let session = cookies(page)
-        .into_iter()
-        .find(|c| c.starts_with("session="));
-    session.unwrap_or_else(|| panic!("not signed in: {page:?}"))
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn people_sign_in_and_out() {
     let provider = Provider::start().await;
-    let state = test_state(provider.config()).await;
+    let state = state_for(provider.config().await).await;
 
-    let page = visit(&state, "/account?a=b", "").await;
-    assert_eq!(page.location(), "/auth/login?next=%2Faccount%3Fa%3Db");
+    let page = visit(&state, "/devices?a=b", "").await;
+    assert_eq!(page.location(), "/sign-in?next=%2Fdevices%3Fa%3Db");
 
-    let page = finish(&state, &provider).await;
-    assert_eq!(page.location(), "/account");
-    let attributes = page.headers.get_all(header::SET_COOKIE).iter();
-    for cookie in attributes {
+    let page = provider.sign_in(&state).await;
+    assert_eq!(page.location(), "/devices");
+    for cookie in page.headers.get_all(header::SET_COOKIE) {
         let cookie = cookie.to_str().unwrap();
         assert!(cookie.contains("HttpOnly; SameSite=Lax"), "{cookie}");
     }
-    let session = session(&page);
-    let page = visit(&state, "/account", &session).await;
-    assert_eq!(page.status, StatusCode::OK);
-    page.assert_contains("Ada");
-    // Not a librarian without the claim.
-    let page = visit(&state, "/desk", &session).await;
-    assert_eq!(page.status, StatusCode::FORBIDDEN);
+    let session = provider.session(&state).await;
+    let browser = client(&state, session.clone()).await;
+    browser
+        .get("/devices")
+        .await
+        .expect(200)
+        .assert_contains("Sign out Ada");
 
-    let request = Request::post("/auth/logout")
+    // Without the token, and then with it
+    let request = Request::post("/sign-out")
         .header(header::COOKIE, &session)
         .header(header::ORIGIN, ORIGIN)
-        .body(Body::empty())
-        .unwrap();
-    let page = Page::read(send(&router(state.clone()), request).await).await;
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    let page = send(
+        &router(state.clone()),
+        request.body("csrf=wrong".into()).unwrap(),
+    )
+    .await;
+    assert_eq!(page.status(), StatusCode::FORBIDDEN);
+    let page = browser.post("/sign-out", &[]).await;
     assert_eq!(page.location(), "/signed-out");
-    assert_eq!(cookies(&page), ["session="]);
-    let page = visit(&state, "/account", &session).await;
-    assert_eq!(page.location(), "/auth/login?next=%2Faccount");
+    assert_eq!(page.headers["clear-site-data"], "\"cache\", \"storage\"");
+    assert!(page.cookies().contains(&"session=".to_owned()));
+    let page = visit(&state, "/signed-out", &page.cookies().join("; ")).await;
+    page.assert_contains(&format!("{}/end?client_id=library", provider.url));
+    assert_eq!(
+        visit(&state, "/devices", &session).await.location(),
+        "/sign-in?next=%2Fdevices"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cookies_need_https_if_the_site_has_it() {
+async fn cookies_are_bound_to_the_host_over_https() {
     let provider = Provider::start().await;
-    let mut config = provider.config();
+    let mut config = provider.config().await;
     config.public_url = "https://library.test".parse().unwrap();
-    let state = test_state(config).await;
-    let page = visit(&state, "/auth/login", "").await;
+    let state = state_for(config).await;
+    let page = visit(&state, "/sign-in", "").await;
     let cookie = page.headers[header::SET_COOKIE].to_str().unwrap();
     assert!(cookie.contains("; Secure"), "{cookie}");
+    assert_eq!(app::auth::session_name(&state.config), "__Host-session");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_claim_makes_someone_a_librarian_until_it_is_gone() {
+async fn only_members_get_in() {
     let provider = Provider::start().await;
-    let state = test_state(provider.config()).await;
-    for (claims, status) in [
-        (json!({"groups": ["staff", "librarian"]}), StatusCode::OK),
-        (json!({"groups": ["staff"]}), StatusCode::FORBIDDEN),
-        (json!({"groups": "librarian"}), StatusCode::OK),
+    let state = state_for(provider.config().await).await;
+    for (claims, allowed) in [
+        (json!({"groups": ["library_users"]}), true),
         (
-            json!({"groups": {"librarian": true}}),
-            StatusCode::FORBIDDEN,
+            json!({"groups": ["other", "library_users", "library_librarians"]}),
+            true,
         ),
-        (json!({}), StatusCode::FORBIDDEN),
+        (json!({"groups": ["library_librarians"]}), false),
+        (json!({"groups": ["LIBRARY_USERS"]}), false),
+        (json!({"groups": []}), false),
+        (json!({}), false),
+        (json!({"groups": "library_users"}), false),
+        (json!({"groups": {"library_users": true}}), false),
+        (json!({"groups": ["library_users", 1]}), false),
+        (
+            json!({"groups": ["library_users"], "hasgroups": true}),
+            false,
+        ),
+        (
+            json!({"groups": ["library_users"], "_claim_names": {"groups": "a"}}),
+            false,
+        ),
     ] {
         provider.set(|behaviour| behaviour.claims = claims.clone());
-        let session = session(&finish(&state, &provider).await);
-        let page = visit(&state, "/desk", &session).await;
-        assert_eq!(page.status, status, "{claims}");
+        let page = provider.sign_in(&state).await;
+        let signed_in = page
+            .cookies()
+            .iter()
+            .any(|cookie| cookie.starts_with("session="));
+        assert_eq!(signed_in, allowed, "{claims}");
+        assert_eq!(
+            page.status == StatusCode::SEE_OTHER,
+            allowed,
+            "{claims}: {page:?}"
+        );
+        if !allowed {
+            assert_eq!(page.status, StatusCode::FORBIDDEN);
+            page.assert_contains("isn’t in the group");
+        }
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_email_address_only_counts_once_verified() {
+async fn groups_come_from_one_place() {
     let provider = Provider::start().await;
-    let mut config = provider.config();
-    config.oidc.librarian_claim = "email".to_owned();
-    config.oidc.librarian_value = "ada@example.com".to_owned();
-    let state = test_state(config).await;
-    for (verified, status) in [
-        (json!(null), StatusCode::FORBIDDEN),
-        (json!(false), StatusCode::FORBIDDEN),
-        (json!(true), StatusCode::OK),
-    ] {
-        provider.set(|behaviour| behaviour.claims = json!({"email_verified": verified}));
-        let session = session(&finish(&state, &provider).await);
-        assert_eq!(visit(&state, "/desk", &session).await.status, status);
-    }
+    let mut config = provider.config().await;
+    config.oidc.groups_from = GroupSource::Userinfo;
+    let state = state_for(config).await;
+    // The ID token has the group, but that isn't where the library looks.
+    provider.set(|behaviour| behaviour.userinfo = json!({"sub": "123"}));
+    assert_eq!(provider.sign_in(&state).await.status, StatusCode::FORBIDDEN);
+    provider
+        .set(|behaviour| behaviour.userinfo = json!({"sub": "other", "groups": ["library_users"]}));
+    assert_eq!(
+        provider.sign_in(&state).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    provider
+        .set(|behaviour| behaviour.userinfo = json!({"sub": "123", "groups": ["library_users"]}));
+    provider.session(&state).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn tokens_that_fail_a_check_are_refused() {
     let provider = Provider::start().await;
-    let state = test_state(provider.config()).await;
-    let past = OffsetDateTime::now_utc().unix_timestamp() - 60;
+    let state = state_for(provider.config().await).await;
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let member = |changes: Value| {
+        let mut claims = json!({"groups": ["library_users"]});
+        claims
+            .as_object_mut()
+            .unwrap()
+            .extend(changes.as_object().unwrap().clone());
+        claims
+    };
     for claims in [
         json!({"nonce": "other"}),
         json!({"nonce": null}),
-        json!({"exp": past}),
+        json!({"exp": now - 90}),
+        json!({"iat": now + 90}),
+        json!({"nbf": now + 90}),
         json!({"aud": "another-app"}),
+        json!({"azp": "another-app"}),
         json!({"iss": "https://evil.example"}),
     ] {
-        provider.set(|behaviour| behaviour.claims = claims.clone());
-        let page = finish(&state, &provider).await;
+        provider.set(|behaviour| behaviour.claims = member(claims.clone()));
+        let page = provider.sign_in(&state).await;
         assert_eq!(page.status, StatusCode::BAD_REQUEST, "{claims}");
-        assert_eq!(cookies(&page), [""; 0], "{claims}");
+        assert!(page.cookies().is_empty(), "{claims}");
         page.assert_contains("Sign-in failed");
     }
+    // Clocks can be off by a minute.
+    provider.set(|behaviour| behaviour.claims = member(json!({"exp": now - 30, "iat": now + 30})));
+    provider.session(&state).await;
+
     provider.set(|behaviour| {
-        behaviour.claims = Value::Null;
-        behaviour.wrong_key = true;
+        behaviour.claims = member(json!({}));
+        behaviour.signs_with = 1;
     });
-    let page = finish(&state, &provider).await;
-    assert_eq!(page.status, StatusCode::BAD_REQUEST);
-    provider.set(|behaviour| behaviour.wrong_key = false);
-    assert_eq!(finish(&state, &provider).await.location(), "/account");
+    assert_eq!(
+        provider.sign_in(&state).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    // The provider replaces its key.
+    provider.set(|behaviour| behaviour.publishes = 1);
+    provider.session(&state).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn answers_must_match_the_browser_that_asked() {
     let provider = Provider::start().await;
-    let state = test_state(provider.config()).await;
-    let (token, cookie) = start(&state, &provider, "/").await;
-    let (_, other_cookie) = start(&state, &provider, "/").await;
-    let good = format!("/auth/callback?code=good-code&state={token}");
+    let state = state_for(provider.config().await).await;
+    let (token, cookie) = provider.start_sign_in(&state, "/sign-in", "").await;
+    let (_, other_cookie) = provider.start_sign_in(&state, "/sign-in", "").await;
+    let good = format!("/oidc/callback?code=good-code&state={token}");
     for (path, cookie) in [
         (good.as_str(), ""),
         (good.as_str(), other_cookie.as_str()),
         (good.as_str(), "sign-in=nonsense"),
-        ("/auth/callback?code=good-code&state=other", cookie.as_str()),
-        ("/auth/callback?code=good-code", cookie.as_str()),
-        ("/auth/callback", ""),
-        (&format!("/auth/callback?state={token}"), cookie.as_str()),
+        ("/oidc/callback?code=good-code&state=other", cookie.as_str()),
+        ("/oidc/callback?code=good-code", cookie.as_str()),
+        ("/oidc/callback", ""),
+        (&format!("/oidc/callback?state={token}"), cookie.as_str()),
         (
-            &format!("/auth/callback?error=access_denied&state={token}"),
+            &format!("/oidc/callback?error=access_denied&state={token}"),
             cookie.as_str(),
         ),
         (
-            &format!("/auth/callback?code=bad-code&state={token}"),
+            &format!("/oidc/callback?code=bad-code&state={token}"),
             cookie.as_str(),
         ),
     ] {
         let page = visit(&state, path, cookie).await;
         assert_eq!(page.status, StatusCode::BAD_REQUEST, "{path} {cookie}");
-        assert!(!cookies(&page).iter().any(|c| c.starts_with("session=")));
+        assert!(!page.cookies().iter().any(|c| c.starts_with("session=")));
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn sign_in_does_not_lead_to_other_sites() {
-    let provider = Provider::start().await;
-    let state = test_state(provider.config()).await;
-    let (token, cookie) = start(&state, &provider, "https://evil.example/").await;
-    let path = format!("/auth/callback?code=good-code&state={token}");
+    // Only returns to pages of this site
+    let (token, cookie) = provider
+        .start_sign_in(&state, "/sign-in?next=https://evil.example/", "")
+        .await;
+    let path = format!("/oidc/callback?code=good-code&state={token}");
     assert_eq!(visit(&state, &path, &cookie).await.location(), "/");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sessions_end() {
-    use app::schema::sessions;
-    use diesel::{ExpressionMethods, QueryDsl, dsl::now};
-    use diesel_async::RunQueryDsl;
+async fn groups_are_checked_again() {
+    let provider = Provider::start().await;
+    let state = state_for(provider.config().await).await;
+    provider.set(|behaviour| {
+        behaviour.refresh = Refresh::Works;
+        behaviour.claims = json!({"groups": ["library_users", "library_librarians"]});
+    });
+    let browser = client(&state, provider.session(&state).await).await;
+    let refreshes = || provider.set(|behaviour| behaviour.refreshes);
+    browser.get("/devices").await.expect(200);
+    assert_eq!(refreshes(), 0);
 
-    let state = test_state(test_config()).await;
-    let ada = sign_in(&state, "ada", false).await;
-    let bob = sign_in(&state, "bob", false).await;
-    {
-        let mut conn = state.db.get().await.unwrap();
-        diesel::update(sessions::table.filter(sessions::user_id.eq(ada.id)))
-            .set(sessions::expires_at.eq(now))
-            .execute(&mut conn)
-            .await
-            .unwrap();
-    }
-    assert_eq!(ada.get("/account").await.status, StatusCode::SEE_OTHER);
-    app::jobs::clean_up(&state).await.unwrap();
-    assert_eq!(bob.get("/account").await.status, StatusCode::OK);
-    let mut conn = state.db.get().await.unwrap();
-    let left: Vec<uuid::Uuid> = sessions::table
-        .select(sessions::user_id)
-        .load(&mut conn)
+    // Still a member
+    age_evidence(&state, 2).await;
+    browser
+        .get("/devices")
         .await
-        .unwrap();
-    assert_eq!(left, [bob.id]);
+        .expect(200)
+        .assert_contains("Administration");
+    browser.get("/devices").await.expect(200);
+    assert_eq!(refreshes(), 1);
+
+    // No longer a librarian, but still a member
+    provider.set(|behaviour| behaviour.claims = json!({"groups": ["library_users"]}));
+    age_evidence(&state, 2).await;
+    browser
+        .get("/devices")
+        .await
+        .expect(200)
+        .assert_lacks("Administration");
+
+    // The provider is down for a while, and isn't asked each time.
+    provider.set(|behaviour| behaviour.refresh = Refresh::Down);
+    age_evidence(&state, 23).await;
+    let before = refreshes();
+    browser.get("/devices").await.expect(200);
+    browser.get("/devices").await.expect(200);
+    assert_eq!(refreshes(), before + 1);
+    // Too long
+    age_evidence(&state, 24).await;
+    browser.get("/devices").await.expect(303);
+
+    // The provider ends the grant.
+    provider.set(|behaviour| behaviour.refresh = Refresh::Works);
+    let browser = client(&state, provider.session(&state).await).await;
+    browser.get("/devices").await.expect(200);
+    provider.set(|behaviour| behaviour.refresh = Refresh::Rejects);
+    age_evidence(&state, 2).await;
+    browser.get("/devices").await.expect(303);
+
+    // The membership ends.
+    provider.set(|behaviour| behaviour.refresh = Refresh::Works);
+    let browser = client(&state, provider.session(&state).await).await;
+    provider.set(|behaviour| behaviour.claims = json!({"groups": []}));
+    age_evidence(&state, 2).await;
+    browser.get("/devices").await.expect(303);
+
+    // The refreshed answer is about someone else.
+    provider.set(|behaviour| behaviour.claims = json!({"groups": ["library_users"]}));
+    let browser = client(&state, provider.session(&state).await).await;
+    provider.set(|behaviour| behaviour.claims = json!({"sub": "456", "groups": ["library_users"]}));
+    age_evidence(&state, 2).await;
+    browser.get("/devices").await.expect(303);
 }
-
-const MEMBER_ROUTES: &[(&str, &str)] = &[
-    ("GET", "/"),
-    ("GET", "/account"),
-    ("GET", "/agents/00000000-0000-0000-0000-000000000000"),
-    ("GET", "/agents/00000000-0000-0000-0000-000000000000/about"),
-    ("GET", "/series/00000000-0000-0000-0000-000000000000"),
-    ("GET", "/subjects/00000000-0000-0000-0000-000000000000"),
-    ("GET", "/works/00000000-0000-0000-0000-000000000000"),
-    ("GET", "/covers/00000000-0000-0000-0000-000000000000"),
-    (
-        "GET",
-        "/instances/00000000-0000-0000-0000-000000000000/marcxml",
-    ),
-    ("GET", "/files/00000000-0000-0000-0000-000000000000"),
-    ("POST", "/account/app-passwords"),
-    (
-        "POST",
-        "/account/app-passwords/00000000-0000-0000-0000-000000000000/delete",
-    ),
-    ("POST", "/loans/00000000-0000-0000-0000-000000000000/renew"),
-    (
-        "POST",
-        "/instances/00000000-0000-0000-0000-000000000000/hold",
-    ),
-    ("POST", "/holds/00000000-0000-0000-0000-000000000000/cancel"),
-];
-
-const LIBRARIAN_ROUTES: &[(&str, &str)] = &[
-    ("GET", "/agents/00000000-0000-0000-0000-000000000000/edit"),
-    ("POST", "/agents/00000000-0000-0000-0000-000000000000/edit"),
-    ("POST", "/agents/00000000-0000-0000-0000-000000000000/merge"),
-    (
-        "POST",
-        "/agents/00000000-0000-0000-0000-000000000000/separate",
-    ),
-    ("GET", "/desk"),
-    ("POST", "/desk/lend"),
-    ("POST", "/desk/return"),
-    (
-        "GET",
-        "/instances/00000000-0000-0000-0000-000000000000/cover",
-    ),
-    (
-        "POST",
-        "/instances/00000000-0000-0000-0000-000000000000/cover",
-    ),
-    (
-        "POST",
-        "/instances/00000000-0000-0000-0000-000000000000/cover/delete",
-    ),
-    ("GET", "/files"),
-    ("POST", "/files/scan"),
-    ("GET", "/files/upload"),
-    ("GET", "/files/uploaded"),
-    ("POST", "/files/00000000-0000-0000-0000-000000000000/attach"),
-    ("POST", "/files/00000000-0000-0000-0000-000000000000/create"),
-    ("POST", "/files/00000000-0000-0000-0000-000000000000/ignore"),
-    ("GET", "/files/00000000-0000-0000-0000-000000000000/delete"),
-    ("POST", "/files/00000000-0000-0000-0000-000000000000/delete"),
-    ("GET", "/import"),
-    ("POST", "/import"),
-    ("GET", "/instances/new"),
-    ("POST", "/instances/new"),
-    (
-        "GET",
-        "/instances/00000000-0000-0000-0000-000000000000/edit",
-    ),
-    (
-        "POST",
-        "/instances/00000000-0000-0000-0000-000000000000/edit",
-    ),
-    (
-        "POST",
-        "/instances/00000000-0000-0000-0000-000000000000/delete",
-    ),
-    (
-        "GET",
-        "/instances/00000000-0000-0000-0000-000000000000/items",
-    ),
-    (
-        "POST",
-        "/instances/00000000-0000-0000-0000-000000000000/items",
-    ),
-    ("GET", "/items/00000000-0000-0000-0000-000000000000/edit"),
-    ("POST", "/items/00000000-0000-0000-0000-000000000000/edit"),
-    ("POST", "/items/00000000-0000-0000-0000-000000000000/delete"),
-    ("GET", "/jobs/00000000-0000-0000-0000-000000000000"),
-    ("POST", "/jobs/00000000-0000-0000-0000-000000000000/apply"),
-    ("GET", "/lookup"),
-    ("POST", "/lookup"),
-    ("POST", "/works/00000000-0000-0000-0000-000000000000/delete"),
-];
-
-const APP_ROUTES: &[(&str, &str)] = &[
-    ("POST", "/mcp"),
-    ("GET", "/opds"),
-    ("GET", "/opds/publications"),
-    ("GET", "/opds/files/00000000-0000-0000-0000-000000000000"),
-    ("GET", "/opds/covers/00000000-0000-0000-0000-000000000000"),
-];
-
-const PUBLIC_ROUTES: &[&str] = &[
-    "/.well-known/security.txt",
-    "/auth/callback",
-    "/auth/login",
-    "/auth/logout",
-    "/fonts/bricolage-grotesque.woff2",
-    "/fonts/figtree.woff2",
-    "/healthz",
-    "/icon.svg",
-    "/readyz",
-    "/signed-out",
-    "/style.css",
-];
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_route_checks_the_role() {
-    let state = test_state(test_config()).await;
-    let member = sign_in(&state, "member", false).await;
-    let app = router(state);
-    let request = |method: &str, path: &str, cookie: &str| {
-        Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::COOKIE, cookie)
-            .header(header::ORIGIN, ORIGIN)
-            .body(Body::empty())
-            .unwrap()
+async fn tokens_of_sessions_change() {
+    let state = test_state().await;
+    let browser = sign_in(&state, "ada", false).await;
+    let mut conn = state.db.get().await.unwrap();
+    let age = "UPDATE sessions SET rotated_at = rotated_at - interval '2 hours'";
+    sql(age).run(&mut conn).await.unwrap();
+    let page = browser.get("/devices").await.expect(200);
+    let new = Client {
+        cookie: page.cookies().remove(0),
+        ..browser.clone()
     };
-    for (method, path) in MEMBER_ROUTES.iter().chain(LIBRARIAN_ROUTES) {
-        let response = send(&app, request(method, path, "session=wrong")).await;
-        assert_eq!(
-            response.status(),
-            StatusCode::UNAUTHORIZED,
-            "{method} {path}"
-        );
-    }
-    for (method, path) in LIBRARIAN_ROUTES {
-        let response = send(&app, request(method, path, &member.cookie)).await;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
-    }
-    for (method, path) in MEMBER_ROUTES {
-        let response = send(&app, request(method, path, &member.cookie)).await;
-        assert_ne!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
-    }
-    // A session isn't enough, or another site could make a browser use these.
-    for (method, path) in APP_ROUTES {
-        let response = send(&app, request(method, path, &member.cookie)).await;
-        assert_eq!(
-            response.status(),
-            StatusCode::UNAUTHORIZED,
-            "{method} {path}"
-        );
-    }
-}
+    assert_ne!(new.cookie, browser.cookie);
+    // Requests that were already on their way
+    assert!(
+        browser
+            .get("/devices")
+            .await
+            .expect(200)
+            .cookies()
+            .is_empty()
+    );
 
-/// Fails when a route is added but not listed above, so that its role is tested too.
-#[test]
-fn every_route_is_listed() {
-    let mut listed: Vec<&str> = MEMBER_ROUTES
-        .iter()
-        .chain(LIBRARIAN_ROUTES)
-        .chain(APP_ROUTES)
-        .map(|(_, path)| *path)
-        .chain(PUBLIC_ROUTES.iter().copied())
-        .collect();
-    listed.sort_unstable();
-    listed.dedup();
-    let mut found = Vec::new();
-    for file in std::fs::read_dir("src/routes").unwrap() {
-        let source = std::fs::read_to_string(file.unwrap().path()).unwrap();
-        for call in source.split(".route(").skip(1) {
-            let path = call.split('"').nth(1).unwrap();
-            found.push(path.replace("{id}", "00000000-0000-0000-0000-000000000000"));
-        }
-    }
-    found.sort_unstable();
-    found.dedup();
-    assert_eq!(found, listed);
+    // The browser never got the new token, and gets another.
+    sql(age).run(&mut conn).await.unwrap();
+    let page = browser.get("/devices").await.expect(200);
+    let newest = Client {
+        cookie: page.cookies().remove(0),
+        ..browser.clone()
+    };
+    newest.get("/devices").await.expect(200);
+    // It did this time, so the old one ends.
+    sql("UPDATE sessions SET rotated_at = rotated_at - interval '2 minutes'")
+        .run(&mut conn)
+        .await
+        .unwrap();
+    browser.get("/devices").await.expect(303);
+    newest.get("/devices").await.expect(200);
+    newest
+        .post("/devices/00000000-0000-0000-0000-000000000000/revoke", &[])
+        .await
+        .expect(404);
+
+    sql("UPDATE sessions SET expires_at = now()")
+        .run(&mut conn)
+        .await
+        .unwrap();
+    newest.get("/devices").await.expect(303);
+    // A form from an old session isn't applied, and leads to the sign-in page by a link.
+    let page = newest.post("/sign-out-everywhere", &[]).await.expect(401);
+    page.assert_contains("href=\"/sign-in\"");
+    app::auth::clean_up(&mut conn, &state.config).await.unwrap();
+    let left: i64 = sql("SELECT count(*) FROM sessions")
+        .value(&mut conn)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn other_sites_cannot_submit_forms() {
-    let state = test_state(test_config()).await;
+    let state = test_state().await;
     let user = sign_in(&state, "ada", false).await;
-    let app = router(state);
+    let path = "/devices/00000000-0000-0000-0000-000000000000/revoke";
     for origins in [
         &[][..],
         &["https://evil.example"],
         &["null"],
         &[ORIGIN, ORIGIN],
     ] {
-        let mut request = Request::post("/instances/00000000-0000-0000-0000-000000000000/hold")
-            .header(header::COOKIE, &user.cookie);
+        let mut request = Request::post(path)
+            .header(header::COOKIE, &user.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
         for origin in origins {
             request = request.header(header::ORIGIN, *origin);
         }
-        let response = send(&app, request.body(Body::empty()).unwrap()).await;
+        let body = Body::from(format!("csrf={}", user.csrf));
+        let response = send(&user.app, request.body(body).unwrap()).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origins:?}");
     }
-    // With the right origin, it gets as far as looking for the instance.
-    let page = user
-        .post("/instances/00000000-0000-0000-0000-000000000000/hold", &[])
-        .await;
-    assert_eq!(page.status, StatusCode::NOT_FOUND);
+    let stranger = Client {
+        csrf: sign_in(&state, "bob", false).await.csrf,
+        ..user.clone()
+    };
+    stranger.post(path, &[]).await.expect(403);
+    // With everything right, it gets as far as looking for the device.
+    user.post(path, &[]).await.expect(404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn providers_can_end_sessions() {
+    let provider = Provider::start().await;
+    let state = state_for(provider.config().await).await;
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let notify = async |header: Value, changes: Value| {
+        let mut claims = json!({
+            "iss": provider.url, "aud": "library", "iat": now, "exp": now + 60, "jti": "1", "sub": "123",
+            "events": {"http://schemas.openid.net/event/backchannel-logout": {}},
+        });
+        claims
+            .as_object_mut()
+            .unwrap()
+            .extend(changes.as_object().unwrap().clone());
+        let token = provider.sign(0, header, claims);
+        let request = Request::post("/oidc/backchannel-logout")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("logout_token={token}")))
+            .unwrap();
+        send(&router(state.clone()), request).await.status()
+    };
+    let header = json!({"alg": "EdDSA", "kid": "0", "typ": "logout+jwt"});
+    let browser = client(&state, provider.session(&state).await).await;
+    for (header, changes) in [
+        (json!({"alg": "none", "typ": "logout+jwt"}), json!({})),
+        (
+            json!({"alg": "EdDSA", "kid": "0", "typ": "at+jwt"}),
+            json!({}),
+        ),
+        (header.clone(), json!({"events": {}})),
+        (header.clone(), json!({"nonce": "1"})),
+        (header.clone(), json!({"aud": "other"})),
+    ] {
+        assert_eq!(
+            notify(header.clone(), changes.clone()).await,
+            StatusCode::BAD_REQUEST,
+            "{header} {changes}"
+        );
+    }
+    assert_eq!(
+        notify(header.clone(), json!({"sid": "another"})).await,
+        StatusCode::OK
+    );
+    browser.get("/devices").await.expect(200);
+    assert_eq!(notify(header, json!({"sid": "s1"})).await, StatusCode::OK);
+    browser.get("/devices").await.expect(303);
 }

@@ -1,0 +1,9 @@
+DROP TABLE gutenberg_books;
+DROP TABLE gutenberg_snapshots;
+DROP TABLE transfer_budget;
+DROP VIEW current_suppressions;
+DROP TABLE suppressions;
+DROP TABLE candidates;
+DROP TABLE target_events;
+DROP TABLE acquisitions;
+DROP TABLE targets;

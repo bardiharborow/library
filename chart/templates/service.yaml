@@ -7,7 +7,7 @@ metadata:
 spec:
   type: {{ .Values.service.type }}
   selector:
-    {{- include "app.selectorLabels" . | nindent 4 }}
+    {{- include "app.partLabels" (dict "root" . "part" "web") | nindent 4 }}
   ports:
     - name: http
       port: {{ .Values.service.port }}

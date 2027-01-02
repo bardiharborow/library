@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% import "compare.html" as c %}
+{% import "forms.html" as f %}
+{% block title %}Other descriptions of {{ work.title() }}{% endblock %}
+{% block main %}
+<h1>Other descriptions of <bdi dir="auto">{{ work.title() }}</bdi></h1>
+<p><a href="/id/{{ work.entity.id }}">Back to the work</a></p>
+{% if proposals.is_empty() %}<p>Nobody says anything that hasn’t been looked at.</p>{% else %}
+<ul>{% for p in proposals %}<li>{% if let Some(link) = p.link() %}<a href="{{ link }}" rel="external">{{ p.label() }}</a>{% else %}{{ p.label() }}{% endif %}: {{ p.level.label() }}. {{ p.basis }}{% if let Some(at) = p.retrieved_at %} Asked {{ at|day }}.{% endif %}</li>{% endfor %}</ul>
+{% if let Some(table) = table %}<form action="/works/{{ work.entity.id }}/edit"><input type="hidden" name="edition" value="{{ edition }}">{% call c::table(table) %}{% endcall %}<button>Take these into the form</button> <span class="hint">You can still change them before you save.</span></form>{% endif %}
+<form method="post" action="/works/{{ work.entity.id }}/suggestions/dismiss">{% call f::hidden(shell) %}{% endcall %}<button class="quiet">Keep everything as it is</button></form>
+{% endif %}
+{% endblock %}

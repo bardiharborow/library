@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Digital copies of {{ title }}{% endblock %}
+{% block at_imports %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Digital copies of <bdi dir="auto"><a href="/id/{{ id }}">{{ title }}</a></bdi></h1>
+{% call f::summary(errors) %}{% endcall %}
+{% for s in suppressions %}<div class="notice"><p><strong>Turned off</strong> since {{ s.starts_at|day }}: {{ s.reason }}</p><form method="post" action="/suppressions/{{ s.id }}/lift">{% call f::hidden(shell) %}{% endcall %}<button class="quiet">Allow again</button></form></div>{% endfor %}
+{% if targets.is_empty() %}<p>Nothing was looked for yet. That happens soon after the work is published.</p>{% endif %}
+{% for t in targets %}<section aria-labelledby="t{{ loop.index }}"><h2 id="t{{ loop.index }}">{% if !t.edition.is_empty() %}{{ t.edition }}{% else if t.language.is_empty() %}Any language{% else %}{{ crate::catalogue::language::name(t.language) }}{% endif %}: {{ t.state_label() }}</h2>
+<p>{{ t.reason }}{% if let Some(at) = t.checked_at %} Last checked {{ at|moment }}.{% endif %}{% if let Some(at) = t.next_at %} Next attempt {{ at|moment }}.{% endif %}</p>
+<form method="post" action="/targets/{{ t.id }}/retry">{% call f::hidden(shell) %}{% endcall %}<button class="quiet">Check again</button></form></section>{% endfor %}
+{% if !doubts.is_empty() %}<h2>Files with a doubt</h2>{% for d in doubts %}<article class="pick"><p><a href="{{ acquire::source_page(d.provider, d.source_edition) }}" rel="external">{{ crate::sources::label(d.provider) }} {{ d.source_edition }}</a>, {{ crate::catalogue::search::format_label(d.media_type) }}: {{ d.reason }}</p>
+<form method="post" action="/doubts/{{ d.id }}" class="inline">{% call f::hidden(shell) %}{% endcall %}<button name="decision" value="yes">Publish it anyway</button> <button class="quiet" name="decision" value="no">Turn it down</button></form></article>{% endfor %}{% endif %}
+{% if !candidates.is_empty() %}<h2>What the sources have</h2><p>Choose the edition that describes this very work, not another translation or an abridgement.</p>
+{% for c in candidates %}<article class="pick" aria-labelledby="c{{ loop.index }}"><h3 id="c{{ loop.index }}"><a href="{{ c.page() }}" rel="external" dir="auto">{{ c.title }}</a></h3><p><bdi dir="auto">{{ c.creators }}</bdi>, {{ c.source() }} {{ c.source_edition }}{% if c.evidence.formats.is_empty() %}. No files are listed.{% else %} ({% for m in c.evidence.formats %}{% if !loop.first %}, {% endif %}{{ crate::catalogue::search::format_label(m) }}{% endfor %}){% endif %}</p>
+<ul>{% for k in c.evidence.checks %}<li>{{ k.what }}: <strong>{{ k.result_label() }}</strong>{% if !k.note.is_empty() %} – {{ k.note }}{% endif %}</li>{% endfor %}</ul>
+{% if let Some(decision) = c.decision %}<p>{% if decision == "confirmed" %}Confirmed{% else %}Turned down{% endif %} by a librarian.</p>{% endif %}
+<form method="post" action="/candidates/{{ c.id }}" class="inline">{% call f::hidden(shell) %}{% endcall %}{% if c.decision.as_deref() != Some("confirmed") %}<button name="decision" value="yes" aria-label="{{ c.source() }} {{ c.source_edition }} is this work">This is it</button>{% endif %} {% if c.decision.as_deref() != Some("rejected") %}<button class="quiet" name="decision" value="no" aria-label="{{ c.source() }} {{ c.source_edition }} is something else">This is something else</button>{% endif %}</form></article>{% endfor %}{% endif %}
+<details><summary>Ask for something particular</summary><form method="post" action="/works/{{ id }}/acquisition/wish">{% call f::hidden(shell) %}{% endcall %}
+{% if languages.len() > 1 %}<div class="field"><label for="language">Language</label>{% call f::error(errors, "language") %}{% endcall %}<select id="language" name="language">{% for (code, name) in languages %}<option value="{{ code }}">{{ name }}</option>{% endfor %}</select></div>{% endif %}
+{% call f::code(errors, "edition", "Only this edition", "Its source and number, such as gutenberg:158.", "", false) %}{% endcall %}
+<fieldset class="options" id="formats"><legend>Formats</legend>{% call f::error(errors, "formats") %}{% endcall %}<label><input type="checkbox" name="formats" value="epub" checked> EPUB</label><label><input type="checkbox" name="formats" value="pdf"> PDF</label><label><input type="checkbox" name="formats" value="txt"> Text</label></fieldset>
+<div class="options"><label><input type="checkbox" name="complete" value="1"> Get all of these, not only the first that the source has</label></div><button>Look for it</button></form></details>
+{% if suppressions.is_empty() %}<details><summary>Turn this off for the work</summary><form method="post" action="/works/{{ id }}/acquisition/suppress">{% call f::hidden(shell) %}{% endcall %}<p>Files that are there stay. To take one away, withdraw it.</p>{% call f::text(errors, "reason", "Reason", "", "", true) %}{% endcall %}<button>Turn off</button></form></details>{% endif %}
+<h2>What happened</h2>
+<ol class="plain">{% for e in events %}<li>{{ e.at|moment }}: {{ e.summary }}{% if let Some(actor) = e.actor %} ({{ actor }}){% endif %}{% if !e.sources().is_empty() || !e.checks().is_empty() %}<details><summary>Details</summary><ul>{% for s in e.sources() %}<li>{{ s }}</li>{% endfor %}{% for k in e.checks() %}<li>{{ k.what }}: {{ k.result_label() }}{% if !k.note.is_empty() %} – {{ k.note }}{% endif %}</li>{% endfor %}</ul></details>{% endif %}</li>{% endfor %}</ol>
+{% endblock %}

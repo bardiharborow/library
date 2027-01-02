@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Jobs{% endblock %}
+{% block at_imports %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Jobs</h1>
+<nav aria-label="Filter"><ul class="sorts"><li><a href="/jobs"{% if state.is_empty() %} aria-current="true"{% endif %}>All</a></li>{% for (key, label) in JOB_STATES %}<li><a href="/jobs?state={{ key }}"{% if state == *key %} aria-current="true"{% endif %}>{{ label }}</a></li>{% endfor %}</ul></nav>
+{% if jobs.is_empty() %}<p>There is nothing here.</p>{% else %}<div class="table" tabindex="0" role="region" aria-labelledby="jobs"><table><caption id="jobs">The newest {{ jobs.len() }}. Finished ones are kept for 90 days.</caption><thead><tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Attempts</th><th scope="col">Started</th></tr></thead><tbody>{% for j in jobs %}<tr><th scope="row"><a href="/jobs/{{ j.id }}">{{ j.kind }}<span class="hidden"> {{ j.id }}</span></a></th><td>{{ crate::routes::imports::job_state(j.state) }}{% if !j.reason.is_empty() %}<br>{{ j.reason }}{% endif %}</td><td>{{ j.attempts }}</td><td>{{ crate::dates::text(j.created_at)|moment }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% endblock %}

@@ -1,0 +1,39 @@
+{
+  "profile": "library-1",
+  "ontologies": [
+    {
+      "name": "BIBFRAME",
+      "prefix": "bf",
+      "namespace": "http://id.loc.gov/ontologies/bibframe/",
+      "file": "crates/bibframe_diesel/ontology/bibframe-3.0.1.rdf",
+      "retrievalUrl": "https://id.loc.gov/ontologies/bibframe.rdf",
+      "versionIri": "http://id.loc.gov/ontologies/bibframe-3-0-1/",
+      "versionInfo": "3.0.1",
+      "retrieved": "2027-01-02",
+      "sha256": "bac76ca817071521f8ef6e49a71cc2044d4ff4b019e7b7fefa1f5847ec6c69ca"
+    },
+    {
+      "name": "LC BIBFRAME extension",
+      "prefix": "bflc",
+      "namespace": "http://id.loc.gov/ontologies/bflc/",
+      "file": "crates/library/ontology/bflc-3.0.0.rdf",
+      "retrievalUrl": "https://id.loc.gov/ontologies/bflc.rdf",
+      "versionIri": "http://id.loc.gov/ontologies/bflc-3-0-0/",
+      "versionInfo": "3.0.0",
+      "retrieved": "2027-01-02",
+      "sha256": "d396491738c56e645555e08a42827e995c3de3464b210ae6d87a5ff542cdf00e"
+    },
+    {
+      "name": "BIBFRAME source repository",
+      "prefix": "bf",
+      "namespace": "http://id.loc.gov/ontologies/bibframe/",
+      "file": "crates/library/ontology/bibframe-3.0.1-source.rdf",
+      "retrievalUrl": "https://raw.githubusercontent.com/lcnetdev/bibframe-ontology/main/bibframe.rdf",
+      "versionIri": "http://id.loc.gov/ontologies/bibframe-3-0-1/",
+      "versionInfo": "3.0.1",
+      "retrieved": "2027-01-02",
+      "sha256": "8cbf7cb199315e9b099a09ce611930003cda6587a3337d9df7f1cee6a30db251",
+      "legacyOnly": true
+    }
+  ]
+}

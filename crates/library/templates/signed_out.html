@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Signed out{% endblock %}
+{% block main %}
+<h1>You’re signed out</h1>
+<p>You may still be signed in to the service that you signed in with.</p>
+<p class="actions"><a class="button" href="/sign-in">Sign in again</a>
+{% if !provider.is_empty() %}<a href="{{ provider }}" rel="noreferrer">Also sign out of the sign-in service</a>{% endif %}</p>
+{% endblock %}

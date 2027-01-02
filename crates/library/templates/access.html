@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}Who may do what{% endblock %}
+{% block at_admin %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Who may do what</h1>
+<p>This follows from the groups at the identity provider. They can only be changed there, and the operator sets which groups count.</p>
+<dl><dt>Members</dt><dd>Everyone in <code>{{ users_group }}</code></dd><dt>Librarians</dt><dd>Members who are also in <code>{{ librarians_group }}</code></dd><dt>Groups are read from</dt><dd><code>{{ source }}</code></dd></dl>
+<h2>Try it</h2>
+<form method="post" action="/admin/access">{% call f::csrf(shell) %}{% endcall %}<div class="field"><label for="groups">Groups of a person, one in each line</label><textarea id="groups" name="groups" rows="4" autocapitalize="none" spellcheck="false">
+{{ groups }}</textarea></div><div class="options"><label><input type="checkbox" name="librariansOnly" value="1"{% if librarians_only %} checked{% endif %}> The record is in a collection for librarians only</label></div><button>Show what they could do</button></form>
+{% if !answer.is_empty() %}<dl role="status">{% for (what, may) in answer %}<dt>{{ what }}</dt><dd>{% if may %}Yes{% else %}No{% endif %}</dd>{% endfor %}</dl>{% endif %}
+{% endblock %}

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Move copies{% endblock %}
+{% block at_inventory %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Move copies</h1>
+{% if !notice.is_empty() %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{% for r in results %}{% if !r.problem.is_empty() %}<p class="error">{{ r.barcode }}: {{ r.problem }}</p>{% endif %}{% endfor %}
+<form method="post" action="/inventory/move" data-scans>{% call f::hidden(shell) %}{% endcall %}
+<input type="hidden" name="to" value="{% if let Some(d) = destination %}{{ d.id }}{% endif %}">
+{% if let Some(d) = destination %}<p>Moving to <strong dir="auto">{{ d.path }}</strong>. Scan another shelf to change that.</p>{% endif %}
+<div class="field"><label for="scan">{% if destination.is_some() %}Scan or type a barcode{% else %}Scan the shelf that the copies go to, or type its code{% endif %}</label>{% call f::error(errors, "scan") %}{% endcall %}
+<div class="inline"><input class="code" id="scan" name="scan" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" autofocus{% if !errors.is_empty() %} aria-invalid="true" aria-describedby="scan-error"{% endif %}><button name="action" value="scan">Add</button></div></div>
+{% if !rows.is_empty() %}
+<div class="table" tabindex="0" role="region" aria-labelledby="list"><table><caption id="list">{{ rows.len() }} on the list</caption><thead><tr><th scope="col">Barcode</th><th scope="col">Title</th><th scope="col">Now in</th><th scope="col">Check</th><th scope="col"><span class="hidden">Change</span></th></tr></thead><tbody>
+{% for r in rows %}<tr><th scope="row" class="code">{{ r.barcode }}<input type="hidden" name="barcode" value="{{ r.barcode }}"></th>
+{% if let Some(c) = r.copy %}<td dir="auto">{{ c.title }}{% if r.problem.is_empty() %}<input type="hidden" name="copy" value="{{ c.id }}:{{ c.version }}">{% endif %}</td><td dir="auto">{{ c.location }}</td>{% else %}<td></td><td></td>{% endif %}
+<td>{% if !r.problem.is_empty() %}<strong class="late">Can’t be moved.</strong> {{ r.problem }}{% else if !r.remark.is_empty() %}{{ r.remark }}{% else %}Fine{% endif %}</td>
+<td><button class="quiet" name="action" value="remove {{ r.barcode }}" aria-label="Take {{ r.barcode }} off the list">Remove</button></td></tr>{% endfor %}</tbody></table></div>
+{% call f::text(errors, "reason", "Reason", "", reason, false) %}{% endcall %}
+<button name="action" value="move">Move them</button>
+{% endif %}</form>
+{% endblock %}

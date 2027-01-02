@@ -1,10 +1,25 @@
 {% extends "base.html" %}
-{% block title %}Import{% endblock %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Import{% endblock %}
+{% block at_imports %}aria-current="page"{% endblock %}
 {% block main %}
-<h1>Import</h1>
-<p>Records that share an ISBN or LCCN with something already here are skipped.</p>
-<form method="post" action="/import" enctype="multipart/form-data">
-  <div class="field"><label for="file">MARCXML file, up to 8 MB</label><input type="file" id="file" name="file" accept=".xml,.marcxml,.mrcx,application/marcxml+xml,text/xml" required></div>
-  <button>Import</button>
-</form>
+<h1>{% if import.kind == "rdf" %}Import descriptions{% else if import.kind == "moves" %}Move copies{% else %}Add copies{% endif %}</h1>
+{% call f::summary(errors) %}{% endcall %}
+<p>Sent {{ import.created_at|moment }}. {% if import.state == "staged" %}<strong>Nothing has changed yet.</strong>{% else if import.state == "committed" && import.results.is_none() %}It is being worked on. <a href="/imports/{{ import.id }}">Look again</a>{% else if import.state == "discarded" %}This was turned down.{% else if import.state == "committed" %}This is done.{% endif %}</p>
+{% if import.kind == "rdf" %}
+<p>{{ works.statements }} statements{% if works.graphs > 0 %} in {{ works.graphs }} named graphs{% endif %}, {{ works.works.len() }} work{{ works.works.len()|pluralize }}.</p>
+{% if !works.diagnostics.is_empty() %}<div class="error"><p>The file can’t be used:</p><ul>{% for d in works.diagnostics %}<li>{{ d }}</li>{% endfor %}</ul></div>{% endif %}
+{% for n in works.notes %}<p class="notice">{{ n }}</p>{% endfor %}
+{% if !outcomes.is_empty() %}<ul class="works">{% for o in outcomes %}<li>{% if let Some(work) = o.work %}<a href="/id/{{ work }}" dir="auto">{{ o.title }}</a> <span>Taken over</span>{% else %}<span dir="auto">{{ o.title }}</span> <strong class="late">{{ o.problem }}</strong>{% endif %}</li>{% endfor %}</ul>
+{% else if self.is_open() %}
+<form method="post" action="/imports/{{ import.id }}/confirm">{% call f::hidden(shell) %}{% endcall %}<input type="hidden" name="digest" value="{{ import.digest }}">
+{% for w in works.works %}<fieldset class="pick"><legend dir="auto">{% if w.title.is_empty() %}{{ w.iri }}{% else %}{{ w.title }}{% endif %}</legend><p><bdi dir="auto">{{ w.creators }}</bdi> <small>{{ w.iri }}</small></p>{% if !w.editions.is_empty() %}<ul>{% for e in w.editions %}<li dir="auto">{{ e }}</li>{% endfor %}</ul>{% endif %}
+{% if !w.problem.is_empty() %}<p class="error">{{ w.problem }}</p>{% else %}<input type="hidden" name="work" value="{{ w.iri }}"><label for="choice-{{ loop.index }}">What to do</label><select id="choice-{{ loop.index }}" name="choice">{% if let Some(existing) = w.existing %}<option value="{{ existing }}"{% if w.confirmed %} selected{% endif %}>Add to {{ existing }}, which the library has</option>{% endif %}<option value="draft"{% if !w.confirmed %} selected{% endif %}>Add as a draft</option><option value="new">Add and publish</option><option value="skip">Leave it out</option></select>{% if let Some(existing) = w.existing %}{% if !w.confirmed %} <a href="/id/{{ existing }}">Compare: this may be the same</a>{% endif %}{% endif %}{% endif %}</fieldset>{% endfor %}
+<button>Import them</button></form>{% endif %}
+{% else %}
+<p>{{ lines.len() }} row{{ lines.len()|pluralize }}, {{ self.failed() }} with a problem. Rows with a problem are left out.</p>
+<div class="table" tabindex="0" role="region" aria-labelledby="rows"><table><caption id="rows">Rows</caption><thead><tr><th scope="col">Row</th>{% for h in header %}<th scope="col">{{ h }}</th>{% endfor %}<th scope="col">Result</th></tr></thead><tbody>{% for l in lines.iter().take(1000) %}<tr><th scope="row">{{ l.line }}</th>{% for v in l.original %}<td dir="auto">{{ v }}</td>{% endfor %}<td>{% if !l.problem.is_empty() %}<strong class="late">{{ l.problem }}</strong>{% else if !l.outcome.is_empty() %}{{ l.outcome }}{% else %}Fine{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% if lines.len() > 1000 %}<p>Only the first 1,000 rows are shown.</p>{% endif %}
+{% if self.is_open() && self.failed() < lines.len() %}<form method="post" action="/imports/{{ import.id }}/confirm">{% call f::hidden(shell) %}{% endcall %}<input type="hidden" name="digest" value="{{ import.digest }}"><button>{% if import.kind == "moves" %}Move{% else %}Add{% endif %} {{ lines.len() - self.failed() }} cop{{ (lines.len() - self.failed())|pluralize("y", "ies") }}</button></form>{% endif %}
+{% endif %}
+{% if import.state == "staged" || import.state == "rejected" %}<form method="post" action="/imports/{{ import.id }}/discard">{% call f::hidden(shell) %}{% endcall %}<button class="quiet">Turn it down</button></form>{% endif %}
 {% endblock %}

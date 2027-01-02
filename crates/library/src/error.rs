@@ -1,26 +1,61 @@
 use std::error::Error;
 
 use axum::{
-    Json,
-    extract::{
-        multipart::{MultipartError, MultipartRejection},
-        rejection::{BytesRejection, FormRejection, PathRejection, QueryRejection},
+    extract::rejection::{
+        BytesRejection, FormRejection, JsonRejection, PathRejection, QueryRejection,
     },
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use diesel_async::pooled_connection::bb8::RunError;
+use serde::Serialize;
 use serde_json::json;
 
-/// Error type for handlers, rendered as `{"error": "<message>"}`.
+/// What is wrong with one value that was sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FieldError {
+    /// A form field, a JSON pointer or a property path
+    pub path: String,
+    pub message: String,
+}
+
+impl FieldError {
+    pub fn new(path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// Error type for handlers. Becomes a page for browsers, and otherwise problem details,
+/// <https://www.rfc-editor.org/rfc/rfc9457.html>.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
+    /// Also for things that exist but that this person may not know about
     #[error("not found")]
     NotFound,
     #[error("method not allowed")]
     MethodNotAllowed,
+    /// The request can't be understood.
+    #[error("{0}")]
+    BadRequest(String),
     #[error("{0}")]
     Conflict(String),
+    /// Someone else changed the same thing in the meantime.
+    #[error("{0}")]
+    Stale(String),
+    #[error("send the revision that you are changing in If-Match")]
+    PreconditionRequired,
+    #[error("none of the accepted types is available")]
+    NotAcceptable,
+    #[error("{0}")]
+    UnsupportedType(String),
+    #[error("too many attempts, so try again later")]
+    Throttled {
+        /// In seconds
+        retry_after: u64,
+    },
     /// The page needs a signed-in user. Browsers are sent to sign in.
     #[error("sign in first")]
     Unauthenticated,
@@ -32,18 +67,25 @@ pub enum AppError {
     /// Well-formed input that breaks a business rule. The message is sent to the client.
     #[error("{0}")]
     Validation(String),
+    /// Like `Validation`, with what is wrong in each place.
+    #[error("{message}")]
+    Invalid {
+        message: String,
+        fields: Vec<FieldError>,
+    },
     #[error("{}", .0.body_text())]
     Body(#[from] BytesRejection),
     #[error("{}", .0.body_text())]
     Form(#[from] FormRejection),
     #[error("{}", .0.body_text())]
+    Json(#[from] JsonRejection),
+    #[error("{}", .0.body_text())]
     Query(#[from] QueryRejection),
-    #[error("{}", .0.body_text())]
-    Upload(#[from] MultipartError),
-    #[error("{}", .0.body_text())]
-    NotAnUpload(#[from] MultipartRejection),
     #[error("service unavailable")]
     Unavailable(#[source] RunError),
+    /// Another service that this needs doesn't work, or isn't set up.
+    #[error("{0}")]
+    Dependency(String),
     #[error("service unavailable")]
     QueryCanceled(#[source] diesel::result::Error),
     #[error("request timed out")]
@@ -59,24 +101,74 @@ pub enum AppError {
 }
 
 impl AppError {
-    fn status(&self) -> StatusCode {
+    /// A single invalid value.
+    pub fn field(path: impl Into<String>, message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self::Invalid {
+            fields: vec![FieldError::new(path, message.clone())],
+            message,
+        }
+    }
+
+    /// What is wrong in full, for a list with other results.
+    pub fn explanation(&self) -> String {
+        match self {
+            Self::Invalid { message, fields } if !fields.is_empty() => {
+                let fields: Vec<&str> = fields.iter().map(|field| field.message.as_str()).collect();
+                format!("{message} {}", fields.join(" "))
+            }
+            other => other.to_string(),
+        }
+    }
+
+    pub fn status(&self) -> StatusCode {
         match self {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+            Self::BadRequest(_) | Self::SignIn(_) => StatusCode::BAD_REQUEST,
             Self::Conflict(_) => StatusCode::CONFLICT,
-            Self::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Stale(_) => StatusCode::PRECONDITION_FAILED,
+            Self::PreconditionRequired => StatusCode::PRECONDITION_REQUIRED,
+            Self::NotAcceptable => StatusCode::NOT_ACCEPTABLE,
+            Self::UnsupportedType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::Throttled { .. } => StatusCode::TOO_MANY_REQUESTS,
+            Self::Validation(_) | Self::Invalid { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
-            Self::SignIn(_) => StatusCode::BAD_REQUEST,
             Self::Body(rejection) => rejection.status(),
             Self::Form(rejection) => rejection.status(),
+            Self::Json(rejection) => rejection.status(),
             Self::Query(rejection) => rejection.status(),
-            Self::Upload(rejection) => rejection.status(),
-            Self::NotAnUpload(rejection) => rejection.status(),
-            Self::Unavailable(_) | Self::QueryCanceled(_) | Self::Timeout | Self::BodyTimeout => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Self::Unavailable(_)
+            | Self::Dependency(_)
+            | Self::QueryCanceled(_)
+            | Self::Timeout
+            | Self::BodyTimeout => StatusCode::SERVICE_UNAVAILABLE,
             Self::Panic | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    /// For programs. These never change, unlike the messages.
+    fn code(&self) -> &'static str {
+        match self {
+            Self::SignIn(_) => "sign_in_failed",
+            Self::Stale(_) => "stale_revision",
+            _ => match self.status() {
+                StatusCode::BAD_REQUEST => "invalid_syntax",
+                StatusCode::UNAUTHORIZED => "unauthenticated",
+                StatusCode::FORBIDDEN => "forbidden",
+                StatusCode::NOT_FOUND => "not_found",
+                StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
+                StatusCode::NOT_ACCEPTABLE => "not_acceptable",
+                StatusCode::CONFLICT => "conflict",
+                StatusCode::PAYLOAD_TOO_LARGE => "too_large",
+                StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_type",
+                StatusCode::UNPROCESSABLE_ENTITY => "validation_failed",
+                StatusCode::PRECONDITION_REQUIRED => "revision_required",
+                StatusCode::TOO_MANY_REQUESTS => "throttled",
+                StatusCode::SERVICE_UNAVAILABLE => "unavailable",
+                _ => "internal_error",
+            },
         }
     }
 }
@@ -89,7 +181,7 @@ impl From<PathRejection> for AppError {
                 anyhow::Error::new(rejection).context("failed to extract path parameters"),
             );
         }
-        // Every parameter is a UUID, so nothing can be there.
+        // Parameters are text or UUIDs, so nothing can be there.
         Self::NotFound
     }
 }
@@ -144,16 +236,55 @@ impl AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         self.log();
-        let message = self.to_string();
-        let mut response = (self.status(), Json(json!({ "error": message }))).into_response();
-        response.extensions_mut().insert(ErrorMessage(message));
+        let problem = Problem {
+            status: self.status(),
+            code: self.code(),
+            message: self.to_string(),
+            fields: match &self {
+                Self::Invalid { fields, .. } => fields.clone(),
+                _ => Vec::new(),
+            },
+        };
+        let mut response = problem.respond("");
+        if let Self::Throttled { retry_after } = self {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
+        }
+        response.extensions_mut().insert(problem);
         response
     }
 }
 
-/// A response extension, for showing the error as a page instead. See `routes::pages`.
+/// Also a response extension, for showing the error in another way. See `routes::pages`.
 #[derive(Debug, Clone)]
-pub(crate) struct ErrorMessage(pub String);
+pub(crate) struct Problem {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+    pub fields: Vec<FieldError>,
+}
+
+impl Problem {
+    pub fn respond(&self, correlation_id: &str) -> Response {
+        let mut body = json!({
+            "type": format!("urn:library:problem:{}", self.code),
+            "title": self.message,
+            "status": self.status.as_u16(),
+            "code": self.code,
+        });
+        if let Some(body) = body.as_object_mut() {
+            if !correlation_id.is_empty() {
+                body.insert("correlationId".to_owned(), correlation_id.into());
+            }
+            if !self.fields.is_empty() {
+                body.insert("errors".to_owned(), json!(self.fields));
+            }
+        }
+        let content_type = [(header::CONTENT_TYPE, "application/problem+json")];
+        (self.status, content_type, body.to_string()).into_response()
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -164,13 +295,15 @@ mod tests {
     use super::*;
     use crate::extract::Path;
 
+    const INTERNAL: &str = r#"{"code":"internal_error","status":500,"title":"internal server error","type":"urn:library:problem:internal_error"}"#;
+
     #[tokio::test]
     async fn internal_errors_do_not_leak_their_cause() {
         let response = AppError::from(anyhow::anyhow!("db password is hunter2")).into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
         let body = response.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(&body[..], br#"{"error":"internal server error"}"#);
+        assert_eq!(&body[..], INTERNAL.as_bytes());
     }
 
     #[tokio::test]
@@ -181,6 +314,6 @@ mod tests {
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
         let body = response.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(&body[..], br#"{"error":"internal server error"}"#);
+        assert_eq!(&body[..], INTERNAL.as_bytes());
     }
 }

@@ -1,23 +1,17 @@
 {% extends "base.html" %}
-{% block title %}Choose what to keep{% endblock %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Merge a duplicate into {{ title }}{% endblock %}
 {% block main %}
-<h1>Choose what to keep</h1>
-{% for (source, error) in errors %}<p class="error">{{ source }} couldn’t be reached: {{ error }}</p>{% endfor %}
-{% if found == 0 %}
-<p>No catalogue knows this one.</p>
-<p class="actions"><a href="/lookup">Look up something else</a>{% if adding %} <a href="/instances/new">Enter it by hand</a>{% endif %}</p>
-{% else %}
-<form method="post" action="/jobs/{{ job }}/apply">
-  {% for choice in choices %}
-  <fieldset class="choice">
-    <legend>{{ choice.label }}</legend>
-    {% for o in choice.options %}
-    <label><input type="radio" name="{{ choice.key }}" value="{{ o.value }}" {% if o.checked %}checked{% endif %}>
-      <span>{% for line in o.text.lines() %}{{ line }}<br>{% endfor %}<small>{{ o.sources }}</small></span></label>{% if !o.picture.is_empty() %} <a href="{{ o.picture }}" target="_blank" rel="noreferrer">See the picture in a new tab</a>{% endif %}
-    {% endfor %}
-  </fieldset>
-  {% endfor %}
-  <button>{% if adding %}Add to the library{% else %}Save{% endif %}</button>
-</form>
+<h1>Merge a duplicate into <bdi dir="auto">{{ title }}</bdi></h1>
+{% call f::summary(errors) %}{% endcall %}
+<form action="/graph/{{ entity.id }}/merge">{% call f::code(errors, "from", "The duplicate’s ID or address", "It becomes another address for this one.", from, true) %}{% endcall %}<button class="quiet">Show what would happen</button></form>
+{% if let Some((other, p)) = other %}
+<h2>What would happen</h2>
+<ul><li><a href="/id/{{ other.id }}" dir="auto">{{ other_title }}</a> ({{ other.id }}) leads here from then on. What only its own description says stays in its history.</li>
+<li>{{ p.links }} link{{ p.links|pluralize }} from elsewhere will lead here.</li>
+<li>{% if p.children.is_empty() %}No editions or copies move.{% else %}These move here: {{ p.children.join(", ") }}.{% endif %}</li>
+{% if !p.collections.is_empty() %}<li>It will also be in {{ p.collections.join(", ") }}.</li>{% endif %}</ul>
+<form method="post" action="/graph/{{ entity.id }}/merge">{% call f::hidden(shell) %}{% endcall %}<input type="hidden" name="from" value="{{ other.id }}"><input type="hidden" name="revision-from" value="{{ other.revision }}"><input type="hidden" name="revision-into" value="{{ entity.revision }}">
+{% call f::text(errors, "explanation", "Reason", "", "", false) %}{% endcall %}<button>Merge them</button> <a href="/id/{{ entity.id }}">Cancel</a></form>
 {% endif %}
 {% endblock %}

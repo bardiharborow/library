@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Graph query{% endblock %}
+{% block main %}
+<h1>Graph query</h1>
+<p>Ask with SPARQL SELECT, ASK or CONSTRUCT. Queries can’t change anything, and stop after 5 seconds or 1,000 rows. Use GRAPH for what sources said.</p>
+{% call f::summary(errors) %}{% endcall %}
+<form method="post" action="/query">{% call f::csrf(shell) %}{% endcall %}{% call f::area(errors, "query", "Query", "Prefixes such as bf: are known.", text, 10) %}{% endcall %}<button>Ask</button></form>
+{% if let Some(answer) = answer %}
+{% match answer %}
+{% when Answer::Boolean with (value) %}<p role="status"><strong>{% if value %}Yes{% else %}No{% endif %}</strong></p>
+{% when Answer::Graph with { triples, truncated } %}<p role="status">{{ triples.len() }} statement{{ triples.len()|pluralize }}{% if truncated %}, and there are more{% endif %}.</p><pre tabindex="0">{% for t in triples %}{{ t }} .
+{% endfor %}</pre>
+{% when Answer::Table with { variables, rows, truncated } %}
+<p role="status">{{ rows.len() }} row{{ rows.len()|pluralize }}{% if truncated %}, and there are more{% endif %}.</p>
+<div class="table" tabindex="0" role="region" aria-labelledby="answer"><table><caption id="answer">Answer</caption><thead><tr>{% for v in variables %}<th scope="col">{{ v }}</th>{% endfor %}</tr></thead>
+<tbody>{% for row in rows %}<tr>{% for term in row %}<td dir="auto">{% if let Some(id) = self.own(term) %}<a href="/id/{{ id }}">{{ id }}</a>{% else %}{{ self.cell(term) }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+{% endmatch %}{% endif %}
+{% endblock %}

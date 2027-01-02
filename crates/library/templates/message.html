@@ -3,5 +3,7 @@
 {% block main %}
 <h1>{{ title }}</h1>
 <p>{{ text }}</p>
-<p><a href="/">Go to the library</a></p>
+{% if !errors.is_empty() %}<ul>{% for e in errors %}<li>{{ e.message }}</li>{% endfor %}</ul>{% endif %}
+{% if !request.is_empty() %}<p class="hint">If you report this, mention <code>{{ request }}</code>.</p>{% endif %}
+{% if !sign_in.is_empty() %}<p><a class="button" href="{{ sign_in }}">Sign in</a></p>{% else %}<p><a href="/">Go to the library</a></p>{% endif %}
 {% endblock %}

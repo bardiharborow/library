@@ -1,8 +1,0 @@
-{% extends "base.html" %}
-{% block title %}Delete a file{% endblock %}
-{% block main %}
-<h1>Delete a file</h1>
-<p><code>{{ key }}</code>, {{ size }}{% if let Some((_, title)) = work %}, from {{ title }}{% endif %}</p>
-<p>This deletes the file from the bucket too, and can’t be undone. {% if work.is_some() %}The edition stays in the catalogue.{% endif %}</p>
-<form method="post" action="/files/{{ id }}/delete" class="actions"><button class="danger">Delete</button> <a href="{{ back }}">Keep it</a></form>
-{% endblock %}

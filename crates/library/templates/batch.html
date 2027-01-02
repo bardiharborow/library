@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Spreadsheets{% endblock %}
+{% block at_inventory %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Spreadsheets</h1>
+<p>Fill in a template, save it as “CSV UTF-8” and send it. You see what would happen to each row before anything changes.</p>
+<h2>Add copies</h2>
+<p>For editions that the library has. <a href="/inventory/templates/copies.csv" download>Template for copies</a>{% if has_bucket %} · <a href="/uploads/new?purpose=copies">Send a file with copies</a>{% endif %}</p>
+<h2>Move copies</h2>
+<p><a href="/inventory/templates/moves.csv" download>Template for moves</a>{% if has_bucket %} · <a href="/uploads/new?purpose=moves">Send a file with moves</a>{% endif %}</p>
+{% if !has_bucket %}<p class="notice">Files can’t be sent, because the library has no storage. An administrator can set it up.</p>{% endif %}
+<h2>All copies</h2>
+<p><a href="/inventory/copies.csv" download>Export every copy</a>. Open it with the columns as text, or barcodes lose their first zeros.</p>
+{% endblock %}

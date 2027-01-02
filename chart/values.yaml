@@ -9,8 +9,8 @@ image:
 imagePullSecrets: []
 
 # Required. The name of an existing Secret, whose keys become environment variables.
-# It must contain DATABASE_URL and OIDC_CLIENT_SECRET, and can contain others, such as SENTRY_DSN and
-# AWS_SECRET_ACCESS_KEY.
+# It must contain DATABASE_URL, OIDC_CLIENT_SECRET and SECRET_KEY, and can contain others, such as SENTRY_DSN
+# and AWS_SECRET_ACCESS_KEY.
 existingSecret: ""
 
 # Other settings, listed in the README. PUBLIC_URL, OIDC_ISSUER_URL and OIDC_CLIENT_ID are required.
@@ -28,9 +28,41 @@ replicas: 2
 resources:
   requests:
     cpu: 100m
-    memory: 64Mi
+    memory: 128Mi
   limits:
-    memory: 256Mi
+    memory: 1Gi
+
+# Looks things up, fetches and checks files, and makes backups.
+worker:
+  replicas: 1
+  # The name of another Secret, for what only the worker should know: BACKUP_ACCESS_KEY_ID,
+  # BACKUP_SECRET_ACCESS_KEY and BACKUP_KEY, and its own AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+  # Put BACKUP_BUCKET and the other settings for backups in it too.
+  existingSecret: ""
+  # By default, the same as for the other pods
+  serviceAccountName: ""
+  # For files on their way to a bucket, and for backups while they are made
+  diskLimit: 20Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 2Gi
+
+# Opens untrusted files in a pod of its own, which a NetworkPolicy keeps away from everything else.
+# Without it, no file can be added. For malware scans, run ClamAV and set CLAMD_ADDRESS under `env`.
+processor:
+  enabled: true
+  # By default, image.repository with "-processor" at the end
+  repository: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 2
+      memory: 4Gi
 
 # The name of an existing ServiceAccount, such as one that a cloud provider gives access to the bucket.
 # By default, pods use the namespace's `default` one. No Kubernetes API token is mounted either way.
@@ -43,7 +75,7 @@ podLabels: {}
 # nodes needs {kubernetes.io/arch: arm64}.
 nodeSelector: {}
 
-# Extra volumes, and where to mount them. For example, a ConfigMap with a private certificate authority.
+# Extra volumes for the web pods and the worker, and where to mount them. For example, a ConfigMap with a private certificate authority.
 volumes: []
   # - name: database-ca
   #   configMap:

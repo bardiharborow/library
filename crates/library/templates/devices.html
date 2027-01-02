@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}Reader devices{% endblock %}
+{% block at_devices %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Reader devices</h1>
+<p>Apps that support OPDS 2.0 can show the library’s digital books and download them. This is the address of the feed:</p>
+<p><code>{{ feed }}</code></p>
+{% if native %}<p>Some apps can sign in the same way as you do here. Enter the address in such an app and follow its steps.</p>{% endif %}
+{% if pairing %}
+<h2>Apps that ask for a username and password</h2>
+<p>These get a username and password of their own, which only let them read. Never enter the password that you sign in with here.</p>
+<p>Pairing starts with signing in again.</p>
+<p><a class="button" href="/devices/pair">Pair reader</a></p>
+{% else %}<p>Apps that only accept a username and password can’t connect, because this library has turned that off.</p>{% endif %}
+{% if !devices.is_empty() %}
+<div class="table"><table>
+<caption>Your paired readers</caption>
+<thead><tr><th scope="col">Name</th><th scope="col">Paired</th><th scope="col">Last used</th><th scope="col">Stops working</th><th scope="col"><span class="hidden">Change</span></th></tr></thead>
+<tbody>{% for d in devices %}<tr>
+<th scope="row" dir="auto">{{ d.name }}</th><td>{{ d.created_at|day }}</td>
+<td>{% if let Some(at) = d.last_used_at %}{{ at|day }}{% else %}Never{% endif %}</td>
+<td>{% if d.revoked %}Revoked{% else %}{{ d.expires_at|day }}, if it isn’t used before{% endif %}</td>
+<td>{% if !d.revoked %}<form method="post" action="/devices/{{ d.id }}/revoke">{% call f::hidden(shell) %}{% endcall %}<button class="quiet" aria-label="Revoke {{ d.name }}">Revoke</button></form>{% endif %}</td>
+</tr>{% endfor %}</tbody></table></div>
+<p class="hint">If a password is lost, revoke the reader and pair it again.</p>
+{% endif %}
+<h2>Sign out everywhere</h2>
+<p>This ends your sign-in in every browser, and revokes all your paired readers.</p>
+<form method="post" action="/sign-out-everywhere">{% call f::csrf(shell) %}{% endcall %}<button class="danger">Sign out all devices</button></form>
+{% endblock %}

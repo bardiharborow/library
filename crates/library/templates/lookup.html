@@ -1,26 +1,42 @@
 {% extends "base.html" %}
-{% block title %}{% if !error.is_empty() %}Error: {% endif %}Look up{% endblock %}
+{% import "compare.html" as c %}
+{% block title %}Results for {{ lookup.query.value() }}{% endblock %}
+{% block at_add %}aria-current="page"{% endblock %}
 {% block main %}
-<h1>{% if instance.is_some() %}Look up{% else if work.is_some() %}Look up another edition{% else %}Add to the library{% endif %}</h1>
-{% if !title.is_empty() %}<p>{{ title }}</p>{% endif %}
-<p>This asks the Library of Congress, Open Library and Wikidata. You choose what to keep.</p>
-<form method="post" action="/lookup{% if let Some(id) = instance %}?instance={{ id }}{% else if let Some(id) = work %}?work={{ id }}{% endif %}">
-  <div class="field">
-    <label for="by">Search by</label>
-    <select id="by" name="by">
-      <option value="isbn" {% if by == "isbn" %}selected{% endif %}>ISBN</option>
-      <option value="lccn" {% if by == "lccn" %}selected{% endif %}>Library of Congress control number</option>
-      <option value="title" {% if by == "title" %}selected{% endif %}>Title</option>
-    </select>
-  </div>
-  <div class="field">
-    <label for="value">Number or title</label>
-    {% if !error.is_empty() %}<p class="error" id="value-error" role="alert">{{ error }}</p>{% endif %}
-    <input id="value" name="value" value="{{ value }}" required autocomplete="off" {% if !error.is_empty() %}aria-invalid="true" aria-describedby="value-error"{% endif %}>
-  </div>
-  <button>Look up</button>
-</form>
-{% if instance.is_none() && work.is_none() %}
-<p class="actions"><a href="/instances/new">Enter it by hand</a> <a href="/import">Import MARCXML</a></p>
+<h1>Results for <bdi dir="auto">{{ lookup.query.value() }}</bdi></h1>
+<h2>In the library</h2>
+{% if ours.is_empty() %}<p>Nothing in the library fits.</p>{% endif %}
+{% for w in ours %}<article aria-labelledby="ours-{{ w.entity.id }}">
+<h3 id="ours-{{ w.entity.id }}"><a href="/id/{{ w.entity.id }}" dir="auto">{{ w.title() }}</a>{% if w.is_draft() %} <small>Draft</small>{% endif %}</h3>
+<p>{% for p in w.people %}{% if !loop.first %}, {% endif %}{{ p.name }}{% endfor %}</p>
+<ul class="files">{% for e in w.editions %}<li>{{ e.heading() }}: {% if e.digital %}digital edition{% else %}{{ e.copies.len() }} cop{{ e.copies.len()|pluralize("y", "ies") }} – <a class="button quiet" href="/instances/{{ e.entity.id }}/copies/new">Add a copy<span class="hidden"> of {{ e.heading() }}</span></a>{% endif %}</li>{% endfor %}</ul>
+<p class="actions"><a href="/works/new?work={{ w.entity.id }}">Add another edition by hand</a></p>
+</article>{% endfor %}
+<section id="live" data-live="{% if !lookup.is_done() %}/lookups/{{ lookup.id }}?now{% if !work.is_empty() %}&amp;work={{ work }}{% endif %}{% endif %}" aria-labelledby="elsewhere">
+<h2 id="elsewhere">In other catalogues</h2>
+<dl data-announce>{% for s in lookup.sources %}<dt>{{ s.label() }}</dt><dd>{{ s.state_label() }}{% if !s.reason.is_empty() %} – {{ s.reason }}{% endif %}</dd>{% endfor %}</dl>
+{% if !lookup.is_done() %}<p><a class="button quiet" href="/lookups/{{ lookup.id }}{% if !work.is_empty() %}?work={{ work }}{% endif %}">Refresh</a> Not every source has answered. You don’t have to wait for them.</p>{% endif %}
+{% for p in lookup.proposals %}{% let r = p.record.record %}
+<article aria-labelledby="p-{{ p.id }}">
+<h3 id="p-{{ p.id }}" dir="auto">{{ r.full_title() }}{% if !r.subtitle.is_empty() %}: {{ r.subtitle }}{% endif %}</h3>
+<p>{% for person in r.contributors %}{% if !loop.first %}, {% endif %}<bdi dir="auto">{{ person.display_name() }}</bdi>{% endfor %}</p>
+<dl>
+<dt>Source</dt><dd>{% if let Some(link) = p.link() %}<a href="{{ link }}" rel="external">{{ p.label() }}</a>{% else %}{{ p.label() }}{% endif %}</dd>
+<dt>Level</dt><dd>{{ p.level.label() }}</dd><dt>Why</dt><dd>{{ p.basis }}</dd>
+{% if !r.publisher.is_empty() %}<dt>Publisher</dt><dd dir="auto">{{ r.publisher }}</dd>{% endif %}
+{% if !r.published.is_empty() %}<dt>Published</dt><dd>{{ r.published }}</dd>{% endif %}
+{% if !r.languages.is_empty() %}<dt>Language</dt><dd>{{ r.languages.join(", ") }}</dd>{% endif %}
+</dl>
+<p class="actions">{% if work.is_empty() %}<a class="button" href="/works/new?proposal={{ p.id }}">Create new work</a>{% else %}<a class="button" href="/works/new?proposal={{ p.id }}&amp;work={{ work }}">Add this edition</a>{% endif %}
+{% for w in ours %}{% if w.entity.id != *work %}<a href="/works/new?proposal={{ p.id }}&amp;work={{ w.entity.id }}">Add another edition of “{{ w.title() }}”</a>{% endif %}{% endfor %}</p>
+<form class="inline" action="/works/new"><input type="hidden" name="proposal" value="{{ p.id }}"><label for="to-{{ p.id }}">Link to existing work (its ID or address)</label><input class="code" id="to-{{ p.id }}" name="work" required autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"><button class="quiet">Link</button></form>
+</article>{% endfor %}
+{% if let Some(table) = table %}
+<details><summary>Compare and combine them</summary>
+<form action="/works/new">{% if !work.is_empty() %}<input type="hidden" name="work" value="{{ work }}">{% endif %}
+{% call c::table(table) %}{% endcall %}<button>Use these values</button></form></details>
 {% endif %}
+</section>
+<h2>None of these</h2>
+<p class="actions"><a class="button quiet" href="/works/new?q={{ lookup.query.value()|urlencode }}{% if !work.is_empty() %}&amp;work={{ work }}{% endif %}">Create manually</a> <a href="/add{% if !work.is_empty() %}?work={{ work }}{% endif %}">Look up something else</a></p>
 {% endblock %}

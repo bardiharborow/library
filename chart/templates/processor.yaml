@@ -1,0 +1,90 @@
+{{- if .Values.processor.enabled }}
+# Opens untrusted files. It gets no settings, no secrets and no way out.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ printf "%s-processor" .Release.Name | quote }}
+  labels:
+    {{- include "app.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "app.partLabels" (dict "root" . "part" "processor") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "app.labels" . | nindent 8 }}
+        app.kubernetes.io/component: processor
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "app.placement" . | nindent 6 }}
+      securityContext:
+        {{- include "app.podSecurity" . | nindent 8 }}
+      containers:
+        - name: processor
+          image: "{{ .Values.processor.repository | default (printf "%s-processor" .Values.image.repository) }}:{{ include "app.tag" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "app.containerSecurity" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 3001
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+          resources:
+            {{- toYaml .Values.processor.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ printf "%s-processor" .Release.Name | quote }}
+  labels:
+    {{- include "app.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "app.partLabels" (dict "root" . "part" "processor") | nindent 4 }}
+  ports:
+    - name: http
+      port: 3001
+      targetPort: http
+---
+# Only works if the cluster's network plugin supports policies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-processor" .Release.Name | quote }}
+  labels:
+    {{- include "app.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "app.partLabels" (dict "root" . "part" "processor") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "app.partLabels" (dict "root" . "part" "worker") | nindent 14 }}
+      ports:
+        - port: http
+  egress: []
+{{- end }}

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Pair reader{% endblock %}
+{% block main %}
+<h1>Pair reader</h1>
+{% call f::summary(errors) %}{% endcall %}
+<p>The reader will be able to see the digital books that you can see, and to download them. It can’t change anything. You can revoke it at any time.</p>
+<form method="post" action="/devices/new">
+{% call f::hidden(shell) %}{% endcall %}
+{% call f::text(errors, "name", "Name", "To recognise it later, such as “Kitchen tablet”.", name, true) %}{% endcall %}
+<button>Allow and show the password</button> <a href="/devices">Cancel</a>
+</form>
+{% endblock %}

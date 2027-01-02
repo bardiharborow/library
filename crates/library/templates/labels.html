@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Labels{% endblock %}
+{% block main %}
+<h1>Labels</h1>
+<p class="screen-only">Print this page. Each label is 70 by 30 millimetres, with the code in letters under the bars.</p>
+{% if labels.is_empty() %}<p>There is nothing to print.</p>{% endif %}
+<ul class="labels">{% for l in labels %}<li>{% if let Some((path, width)) = l.bars %}<svg viewBox="0 0 {{ width }} 40" preserveAspectRatio="none" aria-hidden="true"><path d="{{ path }}"/></svg>{% endif %}<strong class="code">{{ l.code }}</strong>{% for line in l.lines %}{% if !line.is_empty() %}<span dir="auto">{{ line }}</span>{% endif %}{% endfor %}</li>{% endfor %}</ul>
+{% endblock %}

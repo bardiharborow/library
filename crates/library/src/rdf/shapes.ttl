@@ -1,0 +1,58 @@
+# What the library requires before a description is published. These are open shapes: anything they
+# don't mention is fine. The `app:Managed…` types are added to a temporary graph during validation
+# and are never exported.
+@prefix app:  <urn:library:profile:> .
+@prefix bf:   <http://id.loc.gov/ontologies/bibframe/> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+
+app:WorkShape a sh:NodeShape ;
+    sh:targetClass app:ManagedWork ;
+    sh:property [
+        sh:path ( bf:title [ sh:alternativePath ( bf:mainTitle rdfs:label ) ] ) ;
+        sh:minCount 1 ; sh:minLength 1 ; sh:nodeKind sh:Literal ;
+        sh:message "The work needs a title. If it has none, supply one, such as “[Letters]”."
+    ] .
+
+app:InstanceShape a sh:NodeShape ;
+    sh:targetClass app:ManagedInstance ;
+    sh:property [
+        sh:path app:primaryWork ; sh:minCount 1 ; sh:maxCount 1 ;
+        sh:message "The edition needs one work that it is listed under."
+    ] ;
+    sh:property [
+        sh:path [ sh:alternativePath ( bf:instanceOf [ sh:inversePath bf:hasInstance ] ) ] ;
+        sh:minCount 1 ;
+        sh:message "The edition must be linked to a work with bf:instanceOf."
+    ] .
+
+app:ItemShape a sh:NodeShape ;
+    sh:targetClass app:ManagedItem ;
+    sh:class bf:Item ;
+    sh:property [
+        sh:path [ sh:alternativePath ( bf:itemOf [ sh:inversePath bf:hasItem ] ) ] ;
+        sh:class bf:Instance ; sh:minCount 1 ; sh:maxCount 1 ;
+        sh:message "The copy must belong to exactly one edition."
+    ] .
+
+app:PhysicalCopyShape a sh:NodeShape ;
+    sh:targetClass app:ManagedPhysicalItem ;
+    sh:property [
+        sh:path bf:identifiedBy ;
+        sh:qualifiedValueShape [
+            sh:class bf:Barcode ;
+            sh:property [ sh:path rdf:value ; sh:minCount 1 ; sh:maxCount 1 ;
+                          sh:nodeKind sh:Literal ; sh:minLength 1 ]
+        ] ;
+        sh:qualifiedMinCount 1 ; sh:qualifiedMaxCount 1 ;
+        sh:message "The copy needs exactly one barcode."
+    ] ;
+    sh:property [
+        sh:path bf:heldBy ; sh:minCount 1 ;
+        sh:message "The copy must say which library holds it."
+    ] ;
+    sh:property [
+        sh:path bf:sublocation ; sh:minCount 1 ; sh:maxCount 1 ;
+        sh:message "The copy needs one location."
+    ] .

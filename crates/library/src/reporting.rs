@@ -51,7 +51,7 @@ fn client_options(config: &SentryConfig) -> ClientOptions {
 /// Gives each request its own Sentry scope, and times it as a transaction named after its
 /// route. The first layer must be the outer one, or requests would share a scope.
 ///
-/// This sends full URLs, including query strings, and all headers except well-known sensitive
+/// This sends URLs, whose queries `routes::hide_query` removes first, and all headers except well-known sensitive
 /// ones such as `Authorization` and `Cookie`.
 pub fn request_layer() -> (NewSentryLayer<Request>, SentryHttpLayer) {
     (
@@ -205,7 +205,9 @@ mod tests {
                             let response = app.oneshot(request).await.unwrap();
                             assert_eq!(response.status(), 500);
                             let bytes = response.into_body().collect().await.unwrap().to_bytes();
-                            assert_eq!(&bytes[..], br#"{"error":"internal server error"}"#);
+                            let problem: serde_json::Value =
+                                serde_json::from_slice(&bytes).unwrap();
+                            assert_eq!(problem["title"], "internal server error");
                             return;
                         }
                         if ["/timeout", "/slow-body"].contains(&uri) {

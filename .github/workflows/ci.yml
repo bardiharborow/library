@@ -32,6 +32,14 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: helm lint --strict chart --set image.repository=app,image.tag=ci,existingSecret=app,httpRoute.enabled=true,'httpRoute.parentRefs[0].name=gateway','httpRoute.hostnames[0]=example.com'
+      - name: Check the files for Docker Compose
+        working-directory: deploy
+        run: |
+          cp env.example .env && cp worker.env.example worker.env
+          docker compose config --quiet
+          docker run --rm -e LIBRARY_HOST=library.example.com -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            "$(docker compose config --format json | jq -r .services.proxy.image)" caddy validate --config /etc/caddy/Caddyfile
+          rm .env worker.env
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked
@@ -69,18 +77,46 @@ jobs:
           tags: |
             type=sha,format=long
       - uses: docker/build-push-action@v7
+        id: server
         with:
           context: .
+          target: server
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - uses: docker/metadata-action@v6
+        id: processor-meta
+        with:
+          images: ghcr.io/${{ github.repository }}-processor
+          tags: |
+            type=sha,format=long
+      # Most of it is the same build as above, which is still in the cache.
+      - uses: docker/build-push-action@v7
+        id: processor
+        with:
+          context: .
+          target: processor
+          push: true
+          tags: ${{ steps.processor-meta.outputs.tags }}
+          labels: ${{ steps.processor-meta.outputs.labels }}
+      - name: Show what to put in deploy/.env
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo '```'
+            echo "LIBRARY_IMAGE=$repository@${{ steps.server.outputs.digest }}"
+            echo "PROCESSOR_IMAGE=$repository-processor@${{ steps.processor.outputs.digest }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       # Runs can finish out of order or be repeated, which mustn't move `latest` back.
-      - name: Tag the image as latest
+      - name: Tag the images as latest
         run: |
           repository="ghcr.io/${GITHUB_REPOSITORY,,}"
           head="$(git ls-remote origin "$GITHUB_REF")"
           if [ "${head%%[[:space:]]*}" = "$GITHUB_SHA" ]; then
-            docker buildx imagetools create --tag "$repository:latest" "$repository:sha-$GITHUB_SHA"
+            for image in "$repository" "$repository-processor"; do
+              docker buildx imagetools create --tag "$image:latest" "$image:sha-$GITHUB_SHA"
+            done
           fi
       - name: Publish the Helm chart
         env:

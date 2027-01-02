@@ -1,328 +1,953 @@
-//! A catalogue for e-reader apps, <https://specs.opds.io/opds-2.0>.
-
-use std::collections::BTreeMap;
+//! The catalog for reading apps, <https://specs.opds.io/opds-2.0.html>. Only digital editions are in
+//! it, and only those with a file that the reader may download.
 
 use axum::{
-    Extension, Json, Router,
-    extract::{Request, State},
-    http::{StatusCode, header},
-    middleware::Next,
+    Extension, Router,
+    body::Body,
+    extract::{RawQuery, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::get,
 };
-use diesel::{prelude::*, sql_query, sql_types};
-use diesel_async::RunQueryDsl;
-use serde::Deserialize;
-use serde_json::{Value, json};
-use time::{Date, macros::format_description};
-use url::Url;
-use uuid::Uuid;
+use diesel_async::AsyncPgConnection;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
-use super::{covers, files};
+use super::home::{Names, entries};
 use crate::{
     AppError, AppState,
-    auth::User,
-    catalogue::{language, record, store},
-    db::Deadline,
-    extract::Query,
-    schema::digital_files,
+    auth::{self, User},
+    catalogue::{
+        collections, language,
+        search::{self, Filter, Query, Sort},
+        view::{self, Named},
+    },
+    dates,
+    db::Conn,
+    error::Problem,
+    extract::Path,
+    files::assets,
+    sql::sql,
 };
 
 const FEED: &str = "application/opds+json";
+const PUBLICATION: &str = "application/opds-publication+json";
 const AUTHENTICATION: &str = "application/opds-authentication+json";
-const PAGE_SIZE: i64 = 50;
+const PAGE: i64 = 30;
+const MOST: i64 = 100;
+/// What differs between readers
+const VARY: &str = "Authorization, Cookie, Accept";
 
-pub fn router() -> Router<AppState> {
-    Router::new()
+pub fn router(state: &AppState) -> Router<AppState> {
+    let protected = Router::new()
         .route("/opds", get(root))
-        .route("/opds/publications", get(publications))
-        .route("/opds/files/{id}", get(files::download))
-        .route("/opds/covers/{id}", get(covers::show))
+        .route("/opds/", get(root))
+        .route("/opds/recent", get(recent))
+        .route("/opds/all", get(all))
+        .route("/opds/authors", get(authors))
+        .route("/opds/authors/{id}", get(by_author))
+        .route("/opds/subjects", get(subjects))
+        .route("/opds/subjects/{id}", get(by_subject))
+        .route("/opds/collections", get(all_collections))
+        .route("/opds/collections/{id}", get(by_collection))
+        .route("/opds/languages", get(languages))
+        .route("/opds/languages/{id}", get(by_language))
+        .route("/opds/search", get(find))
+        .route("/opds/publications/{id}", get(publication))
+        .route("/opds/covers/{id}", get(cover))
+        .route("/opds/files/{id}", get(file))
+        .route_layer(from_fn_with_state(state.clone(), super::while_open))
+        .route_layer(from_fn_with_state(state.clone(), auth::require_reader))
+        .route_layer(from_fn_with_state(state.clone(), finish));
+    Router::new()
+        .route("/opds/auth", get(authentication))
+        .merge(protected)
 }
 
-/// Tells apps how to sign in, as described at
-/// <https://drafts.opds.io/authentication-for-opds-1.0>.
-pub async fn explain_sign_in(
-    State(state): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let response = next.run(request).await;
-    if response.status() != StatusCode::UNAUTHORIZED {
-        return response;
+/// Adds what every answer needs, and says how to sign in. Reading apps never get a page for that.
+async fn finish(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let known = request.headers().get(header::IF_NONE_MATCH).cloned();
+    let is_get = request.method() == Method::GET;
+    let mut response = next.run(request).await;
+    if response.status() == StatusCode::UNAUTHORIZED {
+        response.extensions_mut().remove::<Problem>();
+        let mut headers = HeaderMap::new();
+        headers.append(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"Library\", scope=\"opds.read\""),
+        );
+        let mut body = json!({ "type": "about:blank", "title": "Unauthorized", "status": 401, "code": "unauthenticated" });
+        let mut media_type = "application/problem+json";
+        if state.config.reader_pairing {
+            headers.append(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Basic realm=\"Library reader\", charset=\"UTF-8\""),
+            );
+            let link = format!(
+                "<{}/opds/auth>; rel=\"http://opds-spec.org/auth/document\"; type=\"{AUTHENTICATION}\"",
+                state.origin()
+            );
+            if let Ok(link) = HeaderValue::from_str(&link) {
+                headers.append(header::LINK, link);
+            }
+            (body, media_type) = (document(&state), AUTHENTICATION);
+        }
+        let body = if is_get {
+            body.to_string()
+        } else {
+            String::new()
+        };
+        response = (
+            StatusCode::UNAUTHORIZED,
+            headers,
+            [(header::CONTENT_TYPE, media_type)],
+            body,
+        )
+            .into_response();
     }
-    let document = json!({
-        "id": link(&state, "/opds"),
-        "title": "Library",
-        "description": "Use an app password from your account page. The username can be anything.",
-        "links": [{"rel": "help", "href": link(&state, "/account"), "type": "text/html"}],
+    let headers = response.headers_mut();
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-cache"),
+        );
+    }
+    if !headers.contains_key(header::VARY) {
+        headers.insert(header::VARY, HeaderValue::from_static(VARY));
+    }
+    if response.status() == StatusCode::OK
+        && let Some(known) = known
+        && response.headers().get(header::ETAG) == Some(&known)
+    {
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        response.headers_mut().remove(header::CONTENT_LENGTH);
+        *response.body_mut() = Body::empty();
+    }
+    response
+}
+
+/// How to sign in, for apps that don't know. Nothing in it is secret.
+fn document(state: &AppState) -> Value {
+    json!({
+        "id": format!("{}/opds/auth", state.origin()),
+        "title": "Library sign-in",
+        "description": "Sign in on the library website and pair this reader. Use the generated device credentials.",
         "authentication": [{
             "type": "http://opds-spec.org/auth/basic",
-            "labels": {"login": "Username", "password": "App password"},
-        }],
-    });
-    let headers = [
-        (header::CONTENT_TYPE, AUTHENTICATION),
-        (
-            header::WWW_AUTHENTICATE,
-            "Basic realm=\"Library\", charset=\"UTF-8\"",
-        ),
-    ];
-    (StatusCode::UNAUTHORIZED, headers, Json(document)).into_response()
-}
-
-fn link(state: &AppState, path: &str) -> String {
-    let url: Result<Url, _> = state.config.public_url.join(path);
-    url.map_or_else(|_| path.to_owned(), Into::into)
-}
-
-fn feed(document: &Value) -> Response {
-    ([(header::CONTENT_TYPE, FEED)], Json(document)).into_response()
-}
-
-fn search_link(state: &AppState) -> Value {
-    json!({
-        "rel": "search",
-        "href": format!("{}{{?query}}", link(state, "/opds/publications")),
-        "type": FEED,
-        "templated": true,
+            "labels": { "login": "Device username", "password": "Device password" }
+        }]
     })
 }
 
-async fn root(State(state): State<AppState>, _: User) -> Response {
-    feed(&json!({
-        "metadata": {"title": "Library"},
-        "links": [
-            {"rel": "self", "href": link(&state, "/opds"), "type": FEED},
-            search_link(&state),
-        ],
-        "navigation": [{
-            "title": "Newest additions",
-            "href": link(&state, "/opds/publications"),
-            "type": FEED,
-            "rel": "http://opds-spec.org/sort/new",
-        }],
-    }))
-}
-
-#[derive(Deserialize)]
-struct Search {
-    #[serde(default)]
-    query: String,
-    page: Option<i64>,
-}
-
-async fn publications(
-    State(state): State<AppState>,
-    Extension(deadline): Extension<Deadline>,
-    _: User,
-    Query(search): Query<Search>,
-) -> Result<Response, AppError> {
-    #[derive(QueryableByName)]
-    struct Row {
-        #[diesel(sql_type = sql_types::Uuid)]
-        id: Uuid,
-        #[diesel(sql_type = sql_types::BigInt)]
-        total: i64,
+async fn authentication(State(state): State<AppState>) -> Result<Response, AppError> {
+    if !state.config.reader_pairing {
+        return Err(AppError::NotFound);
     }
+    Ok((
+        [(header::CONTENT_TYPE, AUTHENTICATION)],
+        document(&state).to_string(),
+    )
+        .into_response())
+}
 
-    let page = search.page.unwrap_or(1).max(1);
-    let query = record::clean(&search.query, false);
-    let mut conn = deadline.connection(&state).await?;
-    let order = if query.is_empty() {
-        "created_at DESC, id DESC"
-    } else {
-        // As on the website.
-        "(SELECT ts_rank(document, websearch_to_tsquery('simple', unaccent($1)))
-            FROM work_search WHERE work_search.work_id = instances.work_id) DESC, created_at DESC, id DESC"
-    };
-    let rows: Vec<Row> = sql_query(format!(
-        "SELECT id, count(*) OVER () AS total FROM instances
-        WHERE EXISTS (SELECT FROM digital_files WHERE instance_id = instances.id AND present)
-            AND ($1 = '' OR work_id IN (SELECT work_id FROM work_search
-                WHERE document @@ websearch_to_tsquery('simple', unaccent($1))))
-        ORDER BY {order} LIMIT {PAGE_SIZE} OFFSET $2"
-    ))
-    .bind::<sql_types::Text, _>(record::normalize_isbn(&query).unwrap_or_else(|| query.clone()))
-    .bind::<sql_types::BigInt, _>((page - 1).saturating_mul(PAGE_SIZE))
-    .load(&mut conn)
-    .await?;
-    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
-    let total = rows.first().map_or(0, |row| row.total);
-    let stored = store::load_many(&mut conn, &ids).await?;
-    let files: Vec<(Option<Uuid>, Uuid, String)> = digital_files::table
-        .filter(digital_files::instance_id.eq_any(&ids))
-        .filter(digital_files::present)
-        .order((digital_files::created_at, digital_files::id))
-        .select((
-            digital_files::instance_id,
-            digital_files::id,
-            digital_files::media_type,
-        ))
-        .load(&mut conn)
-        .await?;
+/// Something in the feed's own format, with a tag that changes when it does
+fn answer(media_type: &'static str, value: &Value) -> Response {
+    let body = value.to_string();
+    let tag = format!(
+        "\"{}\"",
+        crate::s3::hex(Sha256::digest(&body).get(..16).unwrap_or_default())
+    );
+    (
+        [
+            (header::CONTENT_TYPE, media_type),
+            (header::ETAG, tag.as_str()),
+        ],
+        body,
+    )
+        .into_response()
+}
 
-    let publications: Vec<Value> = stored
-        .iter()
-        .map(|stored| publication(&state, stored, &files))
-        .collect();
+fn link(rel: &str, href: &str) -> Value {
+    json!({ "rel": rel, "href": href, "type": FEED })
+}
 
-    let address = |page: i64| {
-        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-        link(
-            &state,
-            &format!("/opds/publications?query={encoded}&page={page}"),
+/// What every feed starts with
+fn feed(origin: &str, title: &str, path: &str) -> Map<String, Value> {
+    let search = json!({ "rel": "search", "href": format!("{origin}/opds/search{{?query,title,author}}"), "templated": true, "type": FEED });
+    let mut feed = Map::new();
+    feed.insert("metadata".to_owned(), json!({ "title": title }));
+    feed.insert(
+        "links".to_owned(),
+        json!([
+            link("self", &format!("{origin}{path}")),
+            link("start", &format!("{origin}/opds/")),
+            search
+        ]),
+    );
+    feed
+}
+
+fn push(feed: &mut Map<String, Value>, name: &str, value: Value) {
+    if let Some(list) = feed.entry(name).or_insert_with(|| json!([])).as_array_mut() {
+        list.push(value);
+    }
+}
+
+async fn root(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    let origin = state.origin();
+    let mut feed = feed(&origin, &state.config.library_name, "/opds/");
+    let lists = collections::list(&mut conn, user.librarian).await?;
+    for (title, path) in [
+        ("Recently added", "recent"),
+        ("All digital books", "all"),
+        ("Authors", "authors"),
+        ("Subjects", "subjects"),
+        ("Collections", "collections"),
+        ("Languages", "languages"),
+    ] {
+        if path != "collections" || lists.iter().any(|list| list.works > 0) {
+            push(
+                &mut feed,
+                "navigation",
+                json!({ "title": title, "href": format!("{origin}/opds/{path}"), "type": FEED, "rel": "subsection" }),
+            );
+        }
+    }
+    Ok(answer(FEED, &Value::Object(feed)))
+}
+
+/// A list, as its address has it
+struct List<'a> {
+    title: String,
+    path: &'a str,
+    /// What the path already says
+    fixed: Option<(Filter, String)>,
+    sort: Sort,
+    raw: String,
+}
+
+fn page_size(raw: &str) -> i64 {
+    let size = url::form_urlencoded::parse(raw.as_bytes())
+        .find(|(key, _)| key == "limit")
+        .and_then(|(_, value)| value.parse().ok());
+    size.unwrap_or(PAGE).clamp(1, MOST)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "builds one answer or query from top to bottom"
+)]
+async fn list(
+    state: &AppState,
+    conn: &mut AsyncPgConnection,
+    user: &User,
+    list: List<'_>,
+) -> Result<Response, AppError> {
+    let origin = state.origin();
+    let size = page_size(&list.raw);
+    let mut query = Query::parse(&list.raw);
+    query.filters.retain(|(filter, _)| *filter != Filter::State);
+    if query.sort.is_none() {
+        query.sort = Some(list.sort);
+    }
+    // What the reader chose, without what the path says
+    let chosen = query.clone();
+    query.filters.extend(list.fixed.clone());
+    let found = search::publications(conn, &query, user.librarian, size).await?;
+    let address = |query: &Query, cursor: &str| {
+        let query = Query {
+            cursor: cursor.to_owned(),
+            sort: query.sort.filter(|sort| *sort != list.sort),
+            ..query.clone()
+        };
+        let mut text = query.write();
+        if size != PAGE {
+            let and = if text.is_empty() { "" } else { "&" };
+            text.extend([and, "limit=", &size.to_string()]);
+        }
+        format!(
+            "{origin}{}{}{text}",
+            list.path,
+            if text.is_empty() { "" } else { "?" }
         )
     };
-    let mut links = vec![
-        json!({"rel": "self", "href": address(page), "type": FEED}),
-        search_link(&state),
-    ];
-    if page > 1 {
-        links.push(json!({"rel": "previous", "href": address(page - 1), "type": FEED}));
-    }
-    if page.saturating_mul(PAGE_SIZE) < total {
-        links.push(json!({"rel": "next", "href": address(page + 1), "type": FEED}));
-    }
-    let mut document = json!({
-        "metadata": {
-            "title": if query.is_empty() { "Newest additions" } else { "Search results" },
-            "numberOfItems": total,
-            "itemsPerPage": PAGE_SIZE,
-            "currentPage": page,
-        },
-        "links": links,
-    });
-    // Feeds can't have an empty list, but they need to have something.
-    let (key, content) = if publications.is_empty() {
-        let start = json!({
-            "title": "Back to the start",
-            "href": link(&state, "/opds"),
-            "type": FEED,
-            "rel": "start",
-        });
-        ("navigation", vec![start])
-    } else {
-        ("publications", publications)
-    };
-    if let Some(document) = document.as_object_mut() {
-        document.insert(key.to_owned(), content.into());
-    }
-    Ok(feed(&document))
-}
 
-/// Describes an instance, with links to those of the `files` that belong to it.
-fn publication(
-    state: &AppState,
-    stored: &store::Stored,
-    files: &[(Option<Uuid>, Uuid, String)],
-) -> Value {
-    let downloads: Vec<Value> = files
-        .iter()
-        .filter(|(instance_id, ..)| *instance_id == Some(stored.instance_id))
-        .map(|(_, id, media_type)| {
-            json!({
-                "rel": "http://opds-spec.org/acquisition",
-                "href": link(state, &format!("/opds/files/{id}")),
-                "type": media_type,
-            })
-        })
-        .collect();
-    let metadata = metadata(stored);
-    match stored.cover {
-        Some(id) => {
-            let image = json!({
-                "href": link(state, &format!("/opds/covers/{id}")),
-                "type": "image/jpeg",
-            });
-            json!({"metadata": metadata, "links": downloads, "images": [image]})
-        }
-        None => json!({"metadata": metadata, "links": downloads}),
+    let mut feed = feed(&origin, &list.title, list.path);
+    let mut metadata =
+        json!({ "title": list.title, "numberOfItems": found.total, "itemsPerPage": size });
+    if chosen.cursor.is_empty()
+        && let Some(metadata) = metadata.as_object_mut()
+    {
+        metadata.insert("currentPage".to_owned(), json!(1));
     }
-}
-
-/// Leaves out what isn't known.
-fn metadata(stored: &store::Stored) -> Value {
-    let record = &stored.record;
-    let mut metadata = serde_json::Map::new();
-    let mut add = |key: &str, value: Value| {
-        let empty = match &value {
-            Value::String(text) => text.is_empty(),
-            Value::Array(values) => values.is_empty(),
-            _ => false,
-        };
-        if !empty {
-            metadata.insert(key.to_owned(), value);
-        }
-    };
-    add("@type", json!("http://schema.org/Book"));
-    let (title, subtitle) = if record.edition_title.is_empty() {
-        (record.full_title(), &record.subtitle)
-    } else {
-        (record.edition_title.clone(), &record.edition_subtitle)
-    };
-    add("title", json!(title));
-    add("subtitle", json!(subtitle));
-    let identifier = record.identifier("isbn").map_or_else(
-        || format!("urn:uuid:{}", stored.instance_id),
-        |isbn| format!("urn:isbn:{isbn}"),
-    );
-    add("identifier", json!(identifier));
-    let languages: Vec<_> = record
-        .languages
-        .iter()
-        .map(|code| language::to_tag(code))
-        .filter(|tag| !tag.is_empty())
-        .collect();
-    match languages.as_slice() {
-        [language] => add("language", json!(language)),
-        languages => add("language", json!(languages)),
+    feed.insert("metadata".to_owned(), metadata);
+    if let Some(own) = feed.get_mut("links").and_then(|links| links.get_mut(0)) {
+        *own = link("self", &address(&chosen, &chosen.cursor));
     }
-    add("description", json!(record.summary));
-    add("publisher", json!(record.publisher));
-    // Has to be a full date, unlike in our records. Most only have a year.
-    let date = format_description!("[year]-[month]-[day]");
-    if Date::parse(&record.published, date).is_ok() {
-        add("published", json!(record.published));
+    if found.found.is_empty() {
+        push(
+            &mut feed,
+            "navigation",
+            json!({ "title": "Back to the start", "href": format!("{origin}/opds/"), "type": FEED, "rel": "start" }),
+        );
+        return Ok(answer(FEED, &Value::Object(feed)));
     }
-    let subjects: Vec<_> = record.subjects.iter().map(|s| s.term.as_str()).collect();
-    add("subject", json!(subjects));
-    let mut people: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
-    let contributors = record
-        .contributors
-        .iter()
-        .chain(&record.edition_contributors);
-    for contributor in contributors {
-        let shown = contributor.display_name();
-        let sorted = (shown != contributor.name).then_some(&contributor.name);
-        let name = match sorted {
-            Some(sorted) => json!({"name": shown, "sortAs": sorted}),
-            None => json!(shown),
-        };
-        let (key, person) = match contributor.role.as_str() {
-            "aut" | "cre" => ("author", name),
-            "trl" => ("translator", name),
-            "edt" => ("editor", name),
-            "ill" => ("illustrator", name),
-            "nrt" => ("narrator", name),
-            "ctb" => ("contributor", name),
-            // The rest have no key of their own.
-            _ => {
-                let role = contributor.role_label();
-                let person = match sorted {
-                    Some(sorted) => json!({"name": shown, "sortAs": sorted, "role": role}),
-                    None => json!({"name": shown, "role": role}),
-                };
-                ("contributor", person)
+    if found.total > size {
+        push(&mut feed, "links", link("first", &address(&chosen, "")));
+        for (rel, cursor) in [
+            ("previous", &found.previous),
+            ("next", &found.next),
+            ("last", &found.last),
+        ] {
+            if let Some(cursor) = cursor {
+                push(&mut feed, "links", link(rel, &address(&chosen, cursor)));
             }
-        };
-        let others = people.entry(key).or_default();
-        if !others.contains(&person) {
-            others.push(person);
         }
     }
-    for (key, names) in people {
-        add(key, names.into());
+    for publication in describe(state, conn, &found.found).await? {
+        push(&mut feed, "publications", publication);
     }
-    Value::Object(metadata)
+
+    let mut orders = vec![(Sort::Title, "Title"), (Sort::Acquired, "Recently added")];
+    if chosen.has_text() {
+        orders.insert(0, (Sort::Relevance, "Best match"));
+    }
+    let orders = orders.into_iter().map(|(sort, title)| {
+        let mut link =
+            json!({ "title": title, "href": address(&chosen.with_sort(sort), ""), "type": FEED });
+        if Some(sort) == query.sort
+            && let Some(link) = link.as_object_mut()
+        {
+            link.insert("rel".to_owned(), json!("self"));
+        }
+        link
+    });
+    push(
+        &mut feed,
+        "facets",
+        json!({ "metadata": { "title": "Order" }, "links": orders.collect::<Vec<_>>() }),
+    );
+    for (filter, title) in [(Filter::Format, "Format"), (Filter::Language, "Language")] {
+        let fixed = list
+            .fixed
+            .as_ref()
+            .is_some_and(|(fixed, _)| *fixed == filter);
+        let selected = chosen.selected(filter);
+        let links: Vec<Value> = found
+            .facets
+            .iter()
+            .filter(|(known, ..)| *known == filter && !fixed)
+            .take(20)
+            .map(|(_, value, count)| {
+                let mut link = json!({
+                    "title": search::value_label(filter, value, value), "href": address(&chosen.toggle(filter, value), ""),
+                    "type": FEED, "properties": { "numberOfItems": count }
+                });
+                if selected.contains(value)
+                    && let Some(link) = link.as_object_mut()
+                {
+                    link.insert("rel".to_owned(), json!("self"));
+                }
+                link
+            })
+            .collect();
+        // One choice isn't one.
+        if links.len() > 1 || !selected.is_empty() && !links.is_empty() {
+            push(
+                &mut feed,
+                "facets",
+                json!({ "metadata": { "title": title }, "links": links }),
+            );
+        }
+    }
+    Ok(answer(FEED, &Value::Object(feed)))
+}
+
+/// The role's name in <https://readium.org/webpub-manifest/schema/metadata.schema.json>
+fn role(code: &str) -> &'static str {
+    match code {
+        "aut" => "author",
+        "trl" => "translator",
+        "edt" => "editor",
+        "ill" => "illustrator",
+        "art" => "artist",
+        "nrt" => "narrator",
+        _ => "contributor",
+    }
+}
+
+async fn describe(
+    state: &AppState,
+    conn: &mut AsyncPgConnection,
+    found: &[search::Publication],
+) -> Result<Vec<Value>, AppError> {
+    let editions: Vec<(String, Option<String>)> = found
+        .iter()
+        .map(|one| (one.work_id.clone(), Some(one.instance_id.clone())))
+        .collect();
+    let shown = view::publications(conn, &state.config.public_url, &editions).await?;
+    let described = found.iter().zip(&shown);
+    Ok(described
+        .map(|(one, shown)| book(state, one, shown))
+        .collect())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "builds one answer or query from top to bottom"
+)]
+/// One book in a feed, or on its own
+fn book(state: &AppState, one: &search::Publication, shown: &view::Publication) -> Value {
+    let origin = state.origin();
+    let id = &one.instance_id;
+    let record = &shown.record;
+    let named = |kind: &str, id: &str, name: &str| {
+        let mut value = json!({ "name": name });
+        if !id.is_empty()
+            && let Some(value) = value.as_object_mut()
+        {
+            value.insert("identifier".to_owned(), json!(format!("{origin}/id/{id}")));
+            if !kind.is_empty() {
+                value.insert(
+                    "links".to_owned(),
+                    json!([{ "href": format!("{origin}/opds/{kind}/{id}"), "type": FEED }]),
+                );
+            }
+        }
+        value
+    };
+
+    let mut metadata = Map::new();
+    let mut set = |name: &str, value: Value| {
+        if value != json!("") && value != json!([]) {
+            metadata.insert(name.to_owned(), value);
+        }
+    };
+    let own = |own: &str, other: &str| {
+        if own.is_empty() {
+            other.to_owned()
+        } else {
+            own.to_owned()
+        }
+    };
+    set("@type", json!("http://schema.org/Book"));
+    set("identifier", json!(format!("{origin}/id/{id}")));
+    set("title", json!(own(&record.edition_title, &record.title)));
+    let subtitle = if record.edition_title.is_empty() {
+        &record.subtitle
+    } else {
+        &record.edition_subtitle
+    };
+    set("subtitle", json!(subtitle));
+    set("modified", json!(dates::utc(&one.modified)));
+    set(
+        "language",
+        json!(
+            record
+                .languages
+                .iter()
+                .map(|code| language::to_tag(code))
+                .collect::<Vec<_>>()
+        ),
+    );
+    set("publisher", json!(record.publisher));
+    // Only whole dates are exact.
+    if record.published.len() == 10
+        && record
+            .published
+            .bytes()
+            .filter(|byte| *byte == b'-')
+            .count()
+            == 2
+    {
+        set("published", json!(record.published));
+    }
+    set("description", json!(record.summary));
+    set(
+        "subject",
+        shown
+            .subjects
+            .iter()
+            .map(|Named { id, name, .. }| named("subjects", id, name))
+            .collect(),
+    );
+    for role_name in [
+        "author",
+        "translator",
+        "editor",
+        "illustrator",
+        "artist",
+        "narrator",
+        "contributor",
+    ] {
+        let people = shown
+            .people
+            .iter()
+            .filter(|person| role(&person.role_code) == role_name)
+            .map(|person| {
+                let mut value = named("authors", &person.id, &person.name);
+                if role_name == "contributor"
+                    && !person.role.is_empty()
+                    && let Some(value) = value.as_object_mut()
+                {
+                    value.insert("role".to_owned(), json!(person.role));
+                }
+                value
+            });
+        set(role_name, people.collect());
+    }
+    let series = shown.series.iter().map(|(series, number)| {
+        let mut value = named("", &series.id, &series.name);
+        if let (Ok(number), Some(value)) = (number.parse::<u32>(), value.as_object_mut()) {
+            value.insert("position".to_owned(), json!(number));
+        }
+        value
+    });
+    let series: Vec<Value> = series.collect();
+    if !series.is_empty() {
+        set("belongsTo", json!({ "series": series }));
+    }
+
+    let mut links = vec![
+        json!({ "rel": "self", "href": format!("{origin}/opds/publications/{id}"), "type": PUBLICATION }),
+    ];
+    links.extend(shown.files.iter().map(|(file, media_type)| {
+        json!({ "rel": "acquisition", "href": format!("{origin}/opds/files/{file}"), "type": media_type, "title": search::format_label(media_type) })
+    }));
+    let mut publication = json!({ "metadata": metadata, "links": links });
+    if let (Some(cover), Some(publication)) = (&shown.cover, publication.as_object_mut()) {
+        let image = json!([{ "href": format!("{origin}/opds/covers/{id}"), "type": "image/jpeg", "width": cover.width, "height": cover.height }]);
+        publication.insert("images".to_owned(), image);
+    }
+    publication
+}
+
+async fn recent(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    RawQuery(raw): RawQuery,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    let title = "Recently added".to_owned();
+    list(
+        &state,
+        &mut conn,
+        &user,
+        List {
+            title,
+            path: "/opds/recent",
+            fixed: None,
+            sort: Sort::Acquired,
+            raw: raw.unwrap_or_default(),
+        },
+    )
+    .await
+}
+
+async fn all(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    RawQuery(raw): RawQuery,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    let title = "All digital books".to_owned();
+    list(
+        &state,
+        &mut conn,
+        &user,
+        List {
+            title,
+            path: "/opds/all",
+            fixed: None,
+            sort: Sort::Title,
+            raw: raw.unwrap_or_default(),
+        },
+    )
+    .await
+}
+
+async fn find(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    RawQuery(raw): RawQuery,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    let raw = raw.unwrap_or_default();
+    let query = Query::parse(&raw);
+    let words = [
+        query.text.as_str(),
+        query.title.as_str(),
+        query.author.as_str(),
+    ]
+    .join(" ");
+    let title = if words.trim().is_empty() {
+        "Search".to_owned()
+    } else {
+        format!(
+            "Search: {}",
+            words.split_whitespace().collect::<Vec<_>>().join(" ")
+        )
+    };
+    let sort = if query.has_text() {
+        Sort::Relevance
+    } else {
+        Sort::Title
+    };
+    list(
+        &state,
+        &mut conn,
+        &user,
+        List {
+            title,
+            path: "/opds/search",
+            fixed: None,
+            sort,
+            raw,
+        },
+    )
+    .await
+}
+
+/// Books that have a name in common. Nobody learns the name without being allowed to see one of them.
+async fn by_name(
+    (state, user, conn): (&AppState, &User, &mut AsyncPgConnection),
+    (kind, filter): (&str, Filter),
+    id: String,
+    raw: Option<String>,
+) -> Result<Response, AppError> {
+    let query = Query {
+        filters: vec![(filter, id.clone())],
+        ..Query::default()
+    };
+    if search::publications(conn, &query, user.librarian, 1)
+        .await?
+        .total
+        == 0
+    {
+        return Err(AppError::NotFound);
+    }
+    let function = if filter == Filter::Creator {
+        "agent_name"
+    } else {
+        "resource_name"
+    };
+    let name: Option<Option<String>> = sql(format!(
+        "SELECT {function}(resource_id) FROM entities WHERE id = $1"
+    ))
+    .bind(&id)
+    .value(conn)
+    .await?;
+    let path = format!("/opds/{kind}/{id}");
+    let title = name.flatten().ok_or(AppError::NotFound)?;
+    list(
+        state,
+        conn,
+        user,
+        List {
+            title,
+            path: &path,
+            fixed: Some((filter, id)),
+            sort: Sort::Title,
+            raw: raw.unwrap_or_default(),
+        },
+    )
+    .await
+}
+
+async fn by_author(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    RawQuery(raw): RawQuery,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    by_name(
+        (&state, &user, &mut conn),
+        ("authors", Filter::Creator),
+        id,
+        raw,
+    )
+    .await
+}
+
+async fn by_subject(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    RawQuery(raw): RawQuery,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    by_name(
+        (&state, &user, &mut conn),
+        ("subjects", Filter::Subject),
+        id,
+        raw,
+    )
+    .await
+}
+
+async fn by_collection(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    RawQuery(raw): RawQuery,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    let title = collections::get(&mut conn, &id, user.librarian).await?.name;
+    let (path, fixed) = (
+        format!("/opds/collections/{id}"),
+        Some((Filter::Collection, id)),
+    );
+    list(
+        &state,
+        &mut conn,
+        &user,
+        List {
+            title,
+            path: &path,
+            fixed,
+            sort: Sort::Title,
+            raw: raw.unwrap_or_default(),
+        },
+    )
+    .await
+}
+
+async fn by_language(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    RawQuery(raw): RawQuery,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    if !language::is_code(&id) {
+        return Err(AppError::NotFound);
+    }
+    let (title, path) = (
+        search::value_label(Filter::Language, &id, &id),
+        format!("/opds/languages/{id}"),
+    );
+    list(
+        &state,
+        &mut conn,
+        &user,
+        List {
+            title,
+            path: &path,
+            fixed: Some((Filter::Language, id)),
+            sort: Sort::Title,
+            raw: raw.unwrap_or_default(),
+        },
+    )
+    .await
+}
+
+/// A list of links to other lists: title, last part of the address, and number of books if it is known
+fn navigation(
+    state: &AppState,
+    title: &str,
+    path: &str,
+    items: &[(String, String, Option<i64>)],
+    next: Option<String>,
+) -> Response {
+    let origin = state.origin();
+    let mut feed = feed(&origin, title, path);
+    for (title, id, count) in items {
+        let mut link = json!({ "title": title, "href": format!("{origin}{path}/{id}"), "type": FEED, "rel": "subsection" });
+        if let (Some(count), Some(link)) = (count, link.as_object_mut()) {
+            link.insert("properties".to_owned(), json!({ "numberOfItems": count }));
+        }
+        push(&mut feed, "navigation", link);
+    }
+    if items.is_empty() {
+        push(
+            &mut feed,
+            "navigation",
+            json!({ "title": "Back to the start", "href": format!("{origin}/opds/"), "type": FEED, "rel": "start" }),
+        );
+    }
+    if let Some(next) = next {
+        push(
+            &mut feed,
+            "links",
+            link("first", &format!("{origin}{path}")),
+        );
+        push(
+            &mut feed,
+            "links",
+            link("next", &format!("{origin}{path}?{next}")),
+        );
+    }
+    answer(FEED, &Value::Object(feed))
+}
+
+async fn names(
+    state: &AppState,
+    conn: &mut AsyncPgConnection,
+    user: &User,
+    kind: (&str, &str, &str),
+    raw: Option<String>,
+) -> Result<Response, AppError> {
+    let (title, path, column) = kind;
+    let raw = raw.unwrap_or_default();
+    let after = url::form_urlencoded::parse(raw.as_bytes())
+        .find(|(key, _)| key == "after")
+        .map_or_default(|(_, value)| value.into_owned());
+    let names = Names {
+        librarian: user.librarian,
+        digital: true,
+        after: after.rsplit_once('~').unwrap_or_default(),
+        limit: MOST + 1,
+        ..Names::default()
+    };
+    let mut found = entries(conn, column, names).await?;
+    let more = i64::try_from(found.len()).is_ok_and(|count| count > MOST);
+    if more {
+        found.pop();
+    }
+    let next = found.last().filter(|_| more).map(|last| {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("after", &format!("{}~{}", last.sort, last.id))
+            .finish()
+    });
+    // These count works, and a feed lists editions.
+    let items: Vec<_> = found
+        .into_iter()
+        .map(|entry| (entry.name, entry.id, None))
+        .collect();
+    Ok(navigation(state, title, path, &items, next))
+}
+
+async fn authors(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    RawQuery(raw): RawQuery,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    names(
+        &state,
+        &mut conn,
+        &user,
+        ("Authors", "/opds/authors", "agents"),
+        raw,
+    )
+    .await
+}
+
+async fn subjects(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    RawQuery(raw): RawQuery,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    names(
+        &state,
+        &mut conn,
+        &user,
+        ("Subjects", "/opds/subjects", "subjects"),
+        raw,
+    )
+    .await
+}
+
+async fn all_collections(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    let mut items = Vec::new();
+    for list in collections::list(&mut conn, user.librarian).await? {
+        let query = Query {
+            filters: vec![(Filter::Collection, list.id.clone())],
+            ..Query::default()
+        };
+        let total = search::publications(&mut conn, &query, user.librarian, 1)
+            .await?
+            .total;
+        if total > 0 {
+            items.push((list.name, list.id, Some(total)));
+        }
+    }
+    Ok(navigation(
+        &state,
+        "Collections",
+        "/opds/collections",
+        &items,
+        None,
+    ))
+}
+
+async fn languages(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    let found = search::publications(&mut conn, &Query::default(), user.librarian, 1).await?;
+    let items = found
+        .facets
+        .into_iter()
+        .filter(|(filter, ..)| *filter == Filter::Language);
+    let items: Vec<_> = items
+        .map(|(filter, code, count)| (search::value_label(filter, &code, &code), code, Some(count)))
+        .collect();
+    Ok(navigation(
+        &state,
+        "Languages",
+        "/opds/languages",
+        &items,
+        None,
+    ))
+}
+
+async fn publication(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    let one = search::publication(&mut conn, &id, user.librarian)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let mut described = describe(&state, &mut conn, &[one]).await?;
+    let publication = described.pop().ok_or(AppError::NotFound)?;
+    Ok(answer(PUBLICATION, &publication))
+}
+
+async fn cover(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    method: Method,
+    Path(id): Path<String>,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    let cover = sql(
+        "SELECT id FROM visible_covers WHERE instance_id = $1 AND instance_id IN (SELECT instance_id FROM deliverable_assets)",
+    );
+    let cover: Option<uuid::Uuid> = cover.bind(&id).value(&mut conn).await?;
+    let (url, seconds) = assets::cover_link(
+        &state,
+        &mut conn,
+        cover.ok_or(AppError::NotFound)?,
+        &method,
+        user.librarian,
+    )
+    .await?;
+    Ok(super::signed_cover(&url, seconds, "Authorization, Cookie"))
+}
+
+async fn file(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    method: Method,
+    Path(id): Path<String>,
+    Conn(mut conn): Conn,
+) -> Result<Response, AppError> {
+    Ok(super::signed(
+        &assets::link(&state, &mut conn, &id, &method, user.librarian).await?,
+    ))
 }

@@ -1,7 +1,9 @@
-# Postgres, a sign-in provider and an S3-compatible bucket for local development.
+# Postgres, a sign-in provider and S3-compatible buckets for local development.
+# `deploy/compose.yaml` is the one for a real library.
 services:
   db:
     image: postgres:18
+    command: postgres -c max_locks_per_transaction=256
     environment:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: app
@@ -29,6 +31,21 @@ services:
       S3_BUCKET: books
     ports: ["127.0.0.1:8333:8333"]
     volumes: [s3:/data]
+
+  # The app needs every version of a file, and a second bucket for backups.
+  buckets:
+    image: curlimages/curl:8.20.0
+    depends_on: [s3]
+    restart: on-failure
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        for bucket in books backups; do
+          s3() { curl -sS --aws-sigv4 aws:amz:us-east-1:s3 -u library:library-secret "$$@"; }
+          s3 -o /dev/null -X PUT "http://s3:8333/$$bucket"
+          s3 --fail --retry 10 --retry-all-errors -X PUT "http://s3:8333/$$bucket?versioning" \
+            -d '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>Enabled</Status></VersioningConfiguration>'
+        done
 
 volumes:
   db:

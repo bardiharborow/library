@@ -4,15 +4,16 @@
 use std::{collections::HashSet, hash::Hash};
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use super::language;
 
 /// Empty text means unknown.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Record {
     pub title: String,
+    /// The language of the titles, as a BCP 47 tag such as `en` or `zh-Hant`
+    pub title_language: String,
     pub subtitle: String,
     pub part_number: String,
     pub part_name: String,
@@ -51,6 +52,7 @@ pub struct Record {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Contributor {
     /// One of [`KINDS`]
     pub kind: String,
@@ -72,7 +74,8 @@ pub struct Contributor {
     pub display_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Subject {
     /// One of [`SUBJECT_KINDS`]
     #[serde(default = "topic")]
@@ -87,7 +90,8 @@ fn topic() -> String {
     "topic".to_owned()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Classification {
     /// `lcc`, `ddc`, `nlm`, `udc`, or another MARC classification source code
     pub scheme: String,
@@ -97,17 +101,19 @@ pub struct Classification {
 }
 
 /// A link to another work, which the library may not have.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Relation {
     /// One of [`RELATIONSHIPS`]
     pub relationship: String,
     /// Can only be empty if there is a `work`, until it is saved
     pub title: String,
-    pub work: Option<Uuid>,
+    pub work: Option<String>,
 }
 
 /// Who published, distributed or made something, where and when.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Provision {
     /// One of [`PROVISIONS`]
     pub kind: String,
@@ -116,13 +122,15 @@ pub struct Provision {
     pub date: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Series {
     pub title: String,
     pub number: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Identifier {
     pub scheme: String,
     pub value: String,
@@ -151,6 +159,7 @@ pub struct Candidate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Field {
     Title,
+    TitleLanguage,
     Subtitle,
     PartNumber,
     PartName,
@@ -275,8 +284,9 @@ pub const PROVISIONS: &[(&str, &str)] = &[
 const IDENTIFIER_SCHEMES: [&str; 6] = ["isbn", "issn", "lccn", "oclc", "doi", "openlibrary"];
 
 impl Field {
-    pub const WORK: [Self; 13] = [
+    pub const WORK: [Self; 14] = [
         Self::Title,
+        Self::TitleLanguage,
         Self::Subtitle,
         Self::PartNumber,
         Self::PartName,
@@ -315,6 +325,7 @@ impl Field {
     pub fn key(self) -> &'static str {
         match self {
             Self::Title => "title",
+            Self::TitleLanguage => "title_language",
             Self::Subtitle => "subtitle",
             Self::PartNumber => "part_number",
             Self::PartName => "part_name",
@@ -347,6 +358,7 @@ impl Field {
     pub fn label(self) -> &'static str {
         match self {
             Self::Title => "Title",
+            Self::TitleLanguage => "Language of the title",
             Self::Subtitle => "Subtitle",
             Self::PartNumber => "Part number",
             Self::PartName => "Part title",
@@ -379,6 +391,9 @@ impl Field {
     /// Explains the format of fields that need it.
     pub fn hint(self) -> &'static str {
         match self {
+            Self::TitleLanguage => {
+                "A language tag, such as en, fr or zh-Hant. Screen readers need it to read the title."
+            }
             Self::PartNumber => "Such as Volume 2, if this is part of a larger work.",
             Self::VariantTitles => "One per line. Searches find these too.",
             Self::Hub => {
@@ -448,6 +463,23 @@ impl Field {
         )
     }
 
+    /// Whether values are codes with spaces between them.
+    pub fn is_codes(self) -> bool {
+        matches!(self, Self::Languages | Self::Contents | Self::Carriers)
+    }
+
+    /// Whether the value is one of several inside a title or a publication.
+    pub fn is_slot(self) -> bool {
+        matches!(
+            self,
+            Self::EditionTitle
+                | Self::EditionSubtitle
+                | Self::Publisher
+                | Self::Place
+                | Self::Published
+        )
+    }
+
     /// The codes to choose from, if there are only a few.
     pub fn options(self) -> &'static [(&'static str, &'static str)] {
         match self {
@@ -485,8 +517,11 @@ impl Record {
                 join(&[&c.scheme, &c.class, &c.item])
             }),
             Field::Relations => lines(&self.relations, |r| {
-                let work = r.work.map_or_else(String::new, |id| id.to_string());
-                join(&[&r.relationship, &r.title, &work])
+                join(&[
+                    &r.relationship,
+                    &r.title,
+                    r.work.as_deref().unwrap_or_default(),
+                ])
             }),
             Field::Provisions => lines(&self.provisions, |p| {
                 join(&[&p.kind, &p.place, &p.agent, &p.date])
@@ -553,6 +588,11 @@ impl Record {
                 // The short and the long form of an ISBN are the same.
                 self.identifiers
                     .retain(|i| seen.insert((i.scheme.clone(), i.value.clone())));
+            }
+            Field::TitleLanguage if !text.is_empty() && !language::is_tag(&text) => {
+                return Err(format!(
+                    "“{text}” is not a language tag, such as en or zh-Hant."
+                ));
             }
             Field::Title if text.is_empty() => return Err("Enter a title.".to_owned()),
             _ => {
@@ -659,6 +699,7 @@ impl Record {
     fn text(&self, field: Field) -> Option<&String> {
         Some(match field {
             Field::Title => &self.title,
+            Field::TitleLanguage => &self.title_language,
             Field::Subtitle => &self.subtitle,
             Field::PartNumber => &self.part_number,
             Field::PartName => &self.part_name,
@@ -680,6 +721,7 @@ impl Record {
     fn text_mut(&mut self, field: Field) -> Option<&mut String> {
         Some(match field {
             Field::Title => &mut self.title,
+            Field::TitleLanguage => &mut self.title_language,
             Field::Subtitle => &mut self.subtitle,
             Field::PartNumber => &mut self.part_number,
             Field::PartName => &mut self.part_name,
@@ -744,7 +786,11 @@ impl Contributor {
 
     /// The name with the dates, which identifies someone.
     pub fn heading(&self) -> String {
-        super::agents::with_dates(&self.name, &self.dates)
+        if self.dates.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}, {}", self.name, self.dates)
+        }
     }
 }
 
@@ -1006,10 +1052,11 @@ fn parse_relation(line: &str) -> Result<Relation, String> {
     let work = if work.is_empty() {
         None
     } else {
-        let id = work
-            .parse()
-            .map_err(|_error| format!("“{work}” is not the ID of a work."))?;
-        Some(id)
+        let valid = work.len() == 12 && work.bytes().all(|b| b.is_ascii_alphanumeric());
+        if !valid || !work.starts_with('w') {
+            return Err(format!("“{work}” is not the ID of a work."));
+        }
+        Some(work)
     };
     if title.is_empty() && work.is_none() {
         return Err(format!("“{line}” needs the other work’s title or ID."));
@@ -1111,6 +1158,7 @@ pub(crate) mod tests {
         let mut record = Record::default();
         for (field, text) in [
             (Field::Title, "Pride and prejudice"),
+            (Field::TitleLanguage, "en"),
             (Field::Subtitle, "a novel"),
             (
                 Field::Contributors,

@@ -1,0 +1,10 @@
+{# What several descriptions say. Each radio button takes one value over into the form. #}
+{% macro table(table) %}
+<div class="table" tabindex="0" role="region" aria-labelledby="comparison"><table>
+<caption id="comparison">What each says</caption>
+<thead><tr><th scope="col">Field</th>{% for c in table.columns %}<th scope="col">{{ c.name }}</th>{% endfor %}</tr></thead>
+<tbody>{% for row in table.rows %}{% let key = row.field.key() %}<tr>
+<th scope="row">{{ row.field.label() }}{% if row.conflict %} <small class="late">They differ</small>{% endif %}</th>
+{% for c in table.columns %}{% let value = row.values[loop.index0] %}<td>{% if value.is_empty() %}<span class="hint">Nothing</span>{% else %}<label class="pick"><input type="radio" name="from-{{ key }}" value="{{ c.id }}"{% if loop.index0 == row.chosen %} checked{% endif %}> <bdi dir="auto" class="lines">{{ value }}</bdi></label>{% endif %}</td>{% endfor %}
+</tr>{% endfor %}</tbody></table></div>
+{% endmacro %}

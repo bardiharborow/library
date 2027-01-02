@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}Inventory{% endblock %}
+{% block at_inventory %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Inventory</h1>
+<form action="/inventory/find"><div class="field"><label for="code">Scan or type a barcode or the code of a shelf</label>{% if !problem.is_empty() %}<p class="error" id="code-error">{{ problem }}</p>{% endif %}<div class="inline"><input class="code" id="code" name="code" value="{{ code }}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" autofocus required{% if !problem.is_empty() %} aria-invalid="true" aria-describedby="code-error"{% endif %}><button>Find</button></div></div></form>
+<p class="actions"><a class="button quiet" href="/inventory/move">Move copies</a> <a class="button quiet" href="/stocktakes">Stocktakes</a> <a class="button quiet" href="/inventory/batch">Spreadsheets</a> <a class="button quiet" href="/locations/new">Add a location</a></p>
+{% if !states.is_empty() %}<h2>Copies</h2><dl>{% for (label, count) in states %}<dt>{{ label }}</dt><dd>{{ count }}</dd>{% endfor %}</dl>{% endif %}
+<h2>Locations</h2>
+{% if locations.is_empty() %}<p>There are no locations yet. Add a room first, then its shelves.</p>{% else %}
+<ul class="tree">{% for l in locations %}<li class="depth-{{ l.depth.min(6) }}"><a href="/locations/{{ l.id }}" dir="auto">{{ l.name }}</a> <span><span class="code">{{ l.code }}</span>, {{ l.copies }} cop{{ l.copies|pluralize("y", "ies") }}{% if l.intake %}, for copies without a shelf{% endif %}{% if !l.active %}, no longer in use{% endif %}</span></li>{% endfor %}</ul>
+<p><a href="/inventory/labels?shelves=all">Print labels for all locations</a></p>{% endif %}
+{% endblock %}

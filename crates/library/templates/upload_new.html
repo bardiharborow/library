@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Send {{ crate::routes::files::what(*purpose) }}{% endblock %}
+{% block main %}
+<h1>Send {{ crate::routes::files::what(*purpose) }}</h1>
+{% call f::summary(errors) %}{% endcall %}
+<p>Up to {{ max_size|size }}. First choose what kind of file it is.</p>
+<form method="post" action="/uploads/new">{% call f::hidden(shell) %}{% endcall %}<input type="hidden" name="purpose" value="{{ purpose.key() }}"><input type="hidden" name="instance" value="{{ instance }}">
+<fieldset class="options" id="mediaType"><legend>Kind of file</legend>{% call f::error(errors, "mediaType") %}{% endcall %}{% for (m, ext) in formats %}<label><input type="radio" name="mediaType" value="{{ m }}" required{% if loop.first %} checked{% endif %}> {{ crate::catalogue::search::format_label(m) }} (.{{ ext }})</label>{% endfor %}</fieldset>
+<button>Next</button></form>
+{% endblock %}

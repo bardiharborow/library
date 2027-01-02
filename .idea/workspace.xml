@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="AutoImportSettings">
+    <option name="autoReloadType" value="ALL" />
+  </component>
+  <component name="CargoProjects">
+    <cargoProject FILE="$PROJECT_DIR$/Cargo.toml">
+      <package file="$PROJECT_DIR$/crates/bibframe_diesel">
+        <feature name="default" enabled="true" />
+      </package>
+      <package file="$PROJECT_DIR$/crates/bibframe_diesel/codegen">
+        <feature name="default" enabled="true" />
+      </package>
+      <package file="$PROJECT_DIR$/crates/library">
+        <feature name="default" enabled="true" />
+      </package>
+    </cargoProject>
+  </component>
+  <component name="ChangeListManager">
+    <list default="true" id="88ce43e6-6c1e-49b3-9ab6-8350f1c6a136" name="Changes" comment="" />
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="ExecutionTargetManager" SELECTED_TARGET="RsBuildProfile:dev" />
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="MacroExpansionManager">
+    <option name="directoryName" value="fX4g9YgM" />
+  </component>
+  <component name="NextEditCompletionFeaturesState">
+    <decayedCancelled>
+      <entry key="MS100" value="1.335606798067362" />
+      <entry key="MS500" value="2.5734004256404717" />
+      <entry key="S2" value="3.517471362830138" />
+      <entry key="S5" value="3.7935978726281996" />
+      <entry key="S10" value="3.8944105371195556" />
+      <entry key="S30" value="3.9642573127273093" />
+      <entry key="S60" value="3.9820593917308478" />
+      <entry key="M2" value="3.991020120877593" />
+      <entry key="M5" value="4.028847407393419" />
+      <entry key="M10" value="4.595524555258731" />
+      <entry key="M15" value="5.938566066642005" />
+      <entry key="M30" value="12.757485198270157" />
+      <entry key="H1" value="26.435282574584566" />
+      <entry key="H2" value="48.90602078960876" />
+      <entry key="H4" value="85.10629402317885" />
+      <entry key="D1" value="174.58194231651603" />
+      <entry key="W1" value="221.53352543943745" />
+    </decayedCancelled>
+    <decayedSelected>
+      <entry key="MS100" value="0.0" />
+      <entry key="MS500" value="0.0" />
+      <entry key="S2" value="0.0" />
+      <entry key="S5" value="0.0" />
+      <entry key="S10" value="0.0" />
+      <entry key="S30" value="2.194626776173448E-291" />
+      <entry key="S60" value="4.684684382296679E-146" />
+      <entry key="M2" value="2.164413172732203E-73" />
+      <entry key="M5" value="8.592826983466664E-30" />
+      <entry key="M10" value="2.931352415433303E-15" />
+      <entry key="M15" value="2.048229840825932E-10" />
+      <entry key="M30" value="1.4311638064267579E-5" />
+      <entry key="H1" value="0.0037830725692573697" />
+      <entry key="H2" value="0.061506687191372644" />
+      <entry key="H4" value="0.24800541766536632" />
+      <entry key="D1" value="0.7926415996093684" />
+      <entry key="W1" value="0.9673472664660053" />
+    </decayedSelected>
+    <decayedShown>
+      <entry key="MS100" value="1.307897198775068" />
+      <entry key="MS500" value="2.5608013453416167" />
+      <entry key="S2" value="3.512757030064081" />
+      <entry key="S5" value="3.791522739701242" />
+      <entry key="S10" value="3.893338130976249" />
+      <entry key="S30" value="3.9638917724594163" />
+      <entry key="S60" value="3.9818755913732966" />
+      <entry key="M2" value="3.9909279610777877" />
+      <entry key="M5" value="4.028809596565261" />
+      <entry key="M10" value="4.595497230842121" />
+      <entry key="M15" value="5.938533403907587" />
+      <entry key="M30" value="12.757444228535396" />
+      <entry key="H1" value="26.438997959342892" />
+      <entry key="H2" value="48.96745602339127" />
+      <entry key="H4" value="85.35422839930456" />
+      <entry key="D1" value="175.3745571709546" />
+      <entry key="W1" value="222.50086814927025" />
+    </decayedShown>
+  </component>
+  <component name="ProjectColorInfo">{
+  &quot;associatedIndex&quot;: 2,
+  &quot;fromUser&quot;: false
+}</component>
+  <component name="ProjectId" id="3O9ZksqD8cJRAwfKJadhymer2nZ" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent">{
+  &quot;keyToString&quot;: {
+    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.rust.reset.selective.auto.import&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.typescript.service.memoryLimit.init&quot;: &quot;true&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;main&quot;,
+    &quot;last_opened_file_path&quot;: &quot;/Users/bardi/RustroverProjects/library/docs&quot;,
+    &quot;node.js.detected.package.eslint&quot;: &quot;true&quot;,
+    &quot;node.js.detected.package.jshint&quot;: &quot;true&quot;,
+    &quot;node.js.detected.package.tslint&quot;: &quot;true&quot;,
+    &quot;node.js.selected.package.eslint&quot;: &quot;(autodetect)&quot;,
+    &quot;node.js.selected.package.jshint&quot;: &quot;&quot;,
+    &quot;node.js.selected.package.tslint&quot;: &quot;(autodetect)&quot;,
+    &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
+    &quot;org.rust.cargo.project.model.PROJECT_DISCOVERY&quot;: &quot;true&quot;,
+    &quot;org.rust.cargo.project.model.impl.CargoExternalSystemProjectAware.subscribe.first.balloon&quot;: &quot;&quot;,
+    &quot;org.rust.first.attach.projects&quot;: &quot;true&quot;
+  }
+}</component>
+  <component name="RecentsManager">
+    <key name="CopyFile.RECENT_KEYS">
+      <recent name="$PROJECT_DIR$/docs" />
+      <recent name="$PROJECT_DIR$" />
+    </key>
+  </component>
+  <component name="RunManager">
+    <configuration name="Run" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+      <option name="command" value="run --package library --bin library" />
+      <option name="workingDirectory" value="file://$PROJECT_DIR$" />
+      <envs />
+      <option name="emulateTerminal" value="true" />
+      <option name="channel" value="DEFAULT" />
+      <option name="requiredFeatures" value="true" />
+      <option name="allFeatures" value="false" />
+      <option name="withSudo" value="false" />
+      <option name="buildTarget" value="REMOTE" />
+      <option name="backtrace" value="SHORT" />
+      <option name="isRedirectInput" value="false" />
+      <option name="redirectInputPath" value="" />
+      <method v="2">
+        <option name="CARGO.BUILD_TASK_PROVIDER" enabled="true" />
+      </method>
+    </configuration>
+  </component>
+  <component name="RustProjectSettings">
+    <option name="toolchainHomeDirectory" value="$USER_HOME$/.cargo/bin" />
+  </component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="88ce43e6-6c1e-49b3-9ab6-8350f1c6a136" name="Changes" comment="" />
+      <created>1798557890049</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1798557890049</updated>
+    </task>
+    <servers />
+  </component>
+  <component name="TypeScriptGeneratedFilesManager">
+    <option name="version" value="3" />
+  </component>
+  <component name="VcsManagerConfiguration">
+    <MESSAGE value="Make OPDS feeds valid and more complete&#10;&#10;Some feeds didn't match the OPDS 2.0 schemas. Only full dates are sent now,&#10;as a year alone isn't allowed, and a feed without books links to the start&#10;instead of having an empty list.&#10;&#10;Searches list the best match first, like the website. Books without an ISBN&#10;are identified by their edition's UUID. Contributors with any role are&#10;included, and creators count as authors.&#10;&#10;Co-Authored-By: Claude Opus 5.6 &lt;noreply@anthropic.com&gt;" />
+    <option name="LAST_COMMIT_MESSAGE" value="" />
+  </component>
+</project>

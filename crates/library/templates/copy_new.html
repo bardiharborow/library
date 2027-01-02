@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Add a copy of {{ title }}{% endblock %}
+{% block main %}
+<h1>Add a copy of <bdi dir="auto">{{ title }}</bdi></h1>
+{% call f::summary(errors) %}{% endcall %}
+<form method="post" action="/instances/{{ instance }}/copies/new">{% call f::hidden(shell) %}{% endcall %}
+<div class="field"><label for="location">Location</label>{% call f::error(errors, "location") %}{% endcall %}<select id="location" name="location"><option value="">Not on a shelf yet</option>{% for l in locations %}<option value="{{ l.id }}"{% if values.location == l.id %} selected{% endif %}>{{ l.path }}</option>{% endfor %}</select></div>
+{% call f::text(errors, "shelfMark", "Shelf mark", "", values.shelf_mark, false) %}{% endcall %}
+{% call f::text(errors, "condition", "Condition", "", values.condition, false) %}{% endcall %}
+{% call f::area(errors, "note", "Notes for staff", "", values.note, 2) %}{% endcall %}
+{% call f::error(errors, "instance") %}{% endcall %}
+{% call f::code(errors, "barcode", "Barcode", "From the library’s own label. Scanning it adds the copy, so do that last. Leave it empty to get a new one.", values.barcode, false) %}{% endcall %}
+<button>Add the copy</button> <a href="/id/{{ instance }}">Cancel</a></form>
+{% endblock %}

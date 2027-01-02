@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}{% if id.is_empty() %}Collections{% else %}{{ name }}{% endif %}{% endblock %}
+{% block main %}
+<h1 dir="auto">{% if id.is_empty() %}Collections{% else %}{{ name }}{% endif %}</h1>
+{% call f::summary(errors) %}{% endcall %}
+{% if id.is_empty() %}<p>Lists such as “Cookbooks” or “For children”. A work is put in them on its own page.</p>
+{% if !collections.is_empty() %}<ul class="works">{% for c in collections %}<li><a href="/search?collection={{ c.id }}" dir="auto">{{ c.name }}</a> <span>{{ c.works }} work{{ c.works|pluralize }}{% if c.librarians_only %}, hidden from members{% endif %}</span> <a href="/collections/{{ c.id }}" aria-label="Change {{ c.name }}">Change</a></li>{% endfor %}</ul>{% endif %}
+<h2>New collection</h2>{% endif %}
+<form method="post" action="/collections{% if !id.is_empty() %}/{{ id }}{% endif %}">{% call f::hidden(shell) %}{% endcall %}
+{% call f::text(errors, "name", "Name", "", name, true) %}{% endcall %}{% call f::area(errors, "description", "Description", "", description, 3) %}{% endcall %}
+<div class="options"><label><input type="checkbox" name="librariansOnly" value="1"{% if hidden %} checked{% endif %}> Only for librarians. Members can’t see its works anywhere, even if they are in other collections.</label></div>
+<button>{% if id.is_empty() %}Add{% else %}Save{% endif %}</button>{% if !id.is_empty() %} <a href="/collections">Cancel</a>{% endif %}</form>
+{% if !id.is_empty() %}<details><summary>Delete this collection</summary><p>Its works stay in the library.{% if hidden %} Members can see them from then on.{% endif %}</p><form method="post" action="/collections/{{ id }}/delete">{% call f::hidden(shell) %}{% endcall %}<button class="danger">Delete</button></form></details>{% endif %}
+{% endblock %}

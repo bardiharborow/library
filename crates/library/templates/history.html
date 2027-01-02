@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}History of {{ title }}{% endblock %}
+{% block main %}
+<h1>History of <bdi dir="auto">{{ title }}</bdi></h1>
+<p><a href="/id/{{ entity.id }}">Page</a> · <a href="/graph/{{ entity.id }}">Statements</a></p>
+{% call f::summary(errors) %}{% endcall %}
+<ol class="plain">{% for (r, added, removed) in revisions %}
+<li><article aria-labelledby="r{{ r.id }}"><h2 id="r{{ r.id }}">Revision {{ r.id }}: {{ r.action }}</h2>
+<p>{{ r.created_at|moment }}, by {% if let Some(author) = r.author %}{{ author }}{% else %}{{ r.origin }}{% endif %}.{% if let Some(undone) = r.undoes %} Undoes revision {{ undone }}.{% endif %} State: {{ r.state_after }}.</p>
+{% if !r.explanation.is_empty() %}<p>{{ r.explanation }}</p>{% endif %}
+{% if !added.is_empty() || !removed.is_empty() %}<details><summary>{{ added.len() }} added, {{ removed.len() }} removed</summary>
+<ul class="diff">{% for row in removed %}<li><del><span class="hidden">Removed: </span>{{ row.property }} <bdi dir="auto">{{ row.value }}</bdi>{% if !row.detail.is_empty() %} ({{ row.detail }}){% endif %}</del></li>{% endfor %}{% for row in added %}<li><ins><span class="hidden">Added: </span>{{ row.property }} <bdi dir="auto">{{ row.value }}</bdi>{% if !row.detail.is_empty() %} ({{ row.detail }}){% endif %}</ins></li>{% endfor %}</ul></details>{% endif %}
+<form method="post" action="/revisions/{{ r.id }}/undo" class="inline">{% call f::hidden(shell) %}{% endcall %}<input type="hidden" name="entity" value="{{ entity.id }}"><label for="why-{{ r.id }}">Reason</label><input id="why-{{ r.id }}" name="explanation" autocomplete="off"><button class="quiet" aria-label="Undo revision {{ r.id }}">Undo</button></form>
+</article></li>{% endfor %}</ol>
+{% endblock %}

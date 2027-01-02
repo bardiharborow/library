@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Choose the file{% endblock %}
+{% block main %}
+<h1>Choose the file</h1>
+<p>{{ crate::catalogue::search::format_label(upload.media_type) }}, up to {{ upload.max_size|size }}. Send it within {{ minutes }} minutes, or this form stops working.</p>
+<form method="post" action="{{ form.action }}" enctype="multipart/form-data" data-upload data-max="{{ upload.max_size }}" data-type="{{ upload.media_type }}" data-expires="{{ expires }}">
+{% for (name, value) in form.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+<div class="field"><label for="file">File</label><p class="error" id="file-error" hidden></p><input type="file" id="file" name="file" accept=".{{ extension }},{{ upload.media_type }}" required aria-describedby="file-error"></div>
+<button>Send</button> <a href="/uploads/{{ upload.id }}">Cancel</a></form>
+<details><summary>If you see a page with code instead of a confirmation</summary><p>That page comes from the storage service, which didn’t take the file. <code>EntityTooLarge</code> means that it is larger than {{ upload.max_size|size }}, and <code>AccessDenied</code> that the form is too old or the file of another kind. Go back and <a href="/uploads/new?purpose={{ upload.purpose.key() }}{% if let Some(i) = upload.instance_id %}&amp;instance={{ i }}{% endif %}">start again</a>.</p></details>
+{% endblock %}

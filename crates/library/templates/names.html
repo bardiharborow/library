@@ -1,0 +1,3 @@
+{# Text from descriptions, whose language and direction can differ from the page's. #}
+{% macro text(value, language) %}<bdi dir="auto"{% if !language.is_empty() %} lang="{{ language }}"{% endif %}>{{ value }}</bdi>{% endmacro %}
+{% macro names(entries, filter) %}<ul class="tags">{% for e in entries %}<li><a href="/search?{{ filter }}={{ e.id }}" dir="auto"{% if !e.language.is_empty() %} lang="{{ e.language }}"{% endif %}>{{ e.name }}</a> <small>{{ e.works }}<span class="hidden"> book{{ e.works|pluralize }}</span></small></li>{% endfor %}</ul>{% endmacro %}

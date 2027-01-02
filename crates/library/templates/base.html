@@ -4,32 +4,33 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-{% block head %}{% endblock %}
-<title>{% block title %}{% endblock %} – Library</title>
+<title>{% block title %}{% endblock %} – {{ shell.library }}</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="preload" href="/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/figtree.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/style.css?v={{ crate::routes::pages::assets_version() }}">
+{% if shell.user.is_some() %}<link rel="alternate" href="/opds/" type="application/opds+json" title="{{ shell.library }}">{% endif %}
+<script type="module" src="/script.js?v={{ crate::routes::pages::assets_version() }}" nonce="{{ shell.nonce }}"></script>
+{% block head %}{% endblock %}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header>
-  {% if let Some(user) = user %}
+  <a class="home" href="/"><img src="/icon.svg" alt="" width="32" height="32">{{ shell.library }}</a>
+  {% if let Some(user) = shell.user %}
   <nav aria-label="Main">
-    <a class="home" href="/"><img src="/icon.svg" alt="" width="32" height="32">Library</a>
     <ul>
-      <li><a href="/" {% block at_books %}{% endblock %}>Books</a></li>
+      <li><a href="/search?sort=title" {% block at_books %}{% endblock %}>Books</a></li>
       {% if user.librarian %}
-      <li><a href="/desk" {% block at_desk %}{% endblock %}>Desk</a></li>
-      <li><a href="/files" {% block at_files %}{% endblock %}>Files</a></li>
+      <li><a href="/imports" {% block at_imports %}{% endblock %}>Imports</a></li>
+      <li><a href="/inventory" {% block at_inventory %}{% endblock %}>Inventory</a></li>
+      <li><a href="/admin" {% block at_admin %}{% endblock %}>Administration</a></li>
       {% endif %}
-      <li><a href="/account" {% block at_account %}{% endblock %}>{{ user.name }}</a></li>
+      <li><a href="/devices" {% block at_devices %}{% endblock %}>Reader devices</a></li>
     </ul>
   </nav>
-  <form method="post" action="/auth/logout"><button class="quiet">Sign out</button></form>
-  {% if user.librarian %}<a class="button" href="/lookup">Add a book</a>{% endif %}
-  {% else %}
-  <a class="home" href="/"><img src="/icon.svg" alt="" width="32" height="32">Library</a>
+  {% if user.librarian %}<a class="button" href="/add" {% block at_add %}{% endblock %}>Add a book</a>{% endif %}
+  <form method="post" action="/sign-out"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="quiet" aria-label="Sign out {{ user.name }}">Sign out</button></form>
   {% endif %}
 </header>
 <main id="main">

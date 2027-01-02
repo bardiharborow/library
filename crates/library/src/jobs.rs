@@ -1,342 +1,299 @@
-//! Work that takes too long for a request. Jobs wait in the database, and every instance of the
-//! app takes from the same queue.
+//! Work that takes too long for a request. Jobs wait in the database, where workers lease them. A
+//! worker that stops loses its lease, and another one starts the job again.
 
 use std::time::Duration;
 
-use anyhow::{Context, anyhow};
-use diesel::{prelude::*, sql_query, sql_types};
-use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl};
+use anyhow::Context;
+use diesel_async::AsyncPgConnection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
-use url::Url;
 use uuid::Uuid;
 
-use crate::{
-    AppError, AppState, auth,
-    catalogue::{Candidate, marc, store},
-    circulation, covers, files,
-    schema::{jobs, lookup_cache},
-    sources::{self, Query},
-};
+use crate::{AppError, sql::sql};
 
-/// A job is assumed to be abandoned if its worker hasn't said otherwise for this long.
-const LEASE: Duration = Duration::from_secs(60);
-const POLL_INTERVAL: Duration = Duration::from_secs(5);
-const MAX_ATTEMPTS: i32 = 3;
+/// How long a worker may be silent before its job is given to another
+pub const LEASE: Duration = Duration::from_secs(60);
+/// The delays before trying again after a failure that may pass. Then the job is parked.
+pub const RETRIES: [u64; 5] = [60, 5 * 60, 30 * 60, 2 * 3600, 12 * 3600];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase", tag = "kind")]
-pub enum Job {
-    /// Asks every metadata source about a publication.
-    Lookup {
-        query: Query,
-        /// The instance to improve, or none to add one
-        instance_id: Option<Uuid>,
-        /// The work to add the instance to
-        work_id: Option<Uuid>,
+/// A job to add.
+#[derive(Debug, Clone)]
+pub struct New {
+    pub kind: &'static str,
+    pub payload: Value,
+    pub key: Option<String>,
+    pub due_at: Option<OffsetDateTime>,
+    pub created_by: Option<Uuid>,
+}
+
+impl New {
+    pub fn of(kind: &'static str, payload: Value) -> Self {
+        Self {
+            kind,
+            payload,
+            key: None,
+            due_at: None,
+            created_by: None,
+        }
+    }
+
+    /// If a job with this key is waiting, it is used instead. If one is running, it runs again.
+    #[must_use]
+    pub fn once(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    #[must_use]
+    pub fn by(mut self, user: Uuid) -> Self {
+        self.created_by = Some(user);
+        self
+    }
+
+    #[must_use]
+    pub fn at(mut self, due_at: OffsetDateTime) -> Self {
+        self.due_at = Some(due_at);
+        self
+    }
+}
+
+/// Adds a job, and returns its ID or that of the one it was combined with.
+pub async fn enqueue(conn: &mut AsyncPgConnection, job: &New) -> Result<Uuid, AppError> {
+    let id = sql(
+        "INSERT INTO jobs (kind, payload, dedupe_key, due_at, created_by)
+        VALUES ($1, $2, $3, coalesce($4, now()), $5)
+        ON CONFLICT (dedupe_key) WHERE state IN ('queued', 'running', 'retry_wait') DO UPDATE SET
+            payload = excluded.payload,
+            again = jobs.again OR jobs.state = 'running',
+            due_at = CASE WHEN jobs.state = 'running' THEN jobs.due_at
+                ELSE least(jobs.due_at, excluded.due_at) END
+        RETURNING id",
+    )
+    .bind(job.kind)
+    .bind(job.payload.clone())
+    .bind(job.key.clone())
+    .bind(job.due_at)
+    .bind(job.created_by)
+    .value(conn)
+    .await?;
+    Ok(id.context("the job has no ID")?)
+}
+
+/// The right to work on a job. Results are only saved while it lasts.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Lease {
+    pub id: Uuid,
+    pub kind: String,
+    pub payload: Value,
+    pub attempts: i32,
+    pub fence: i64,
+    pub created_by: Option<Uuid>,
+}
+
+impl Lease {
+    /// Takes the next job of these kinds, if there is one.
+    pub async fn take(
+        conn: &mut AsyncPgConnection,
+        kinds: &[&str],
+    ) -> Result<Option<Self>, AppError> {
+        sql(
+            "UPDATE jobs SET state = 'running', attempts = attempts + 1, fence = fence + 1,
+                again = false, lease_until = now() + make_interval(secs => $1)
+            WHERE id = (SELECT id FROM jobs
+                WHERE (state IN ('queued', 'retry_wait') AND due_at <= now()
+                    OR state = 'running' AND lease_until < now()) AND kind = ANY ($2)
+                ORDER BY due_at, created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+            RETURNING id, kind, payload, attempts, fence, created_by",
+        )
+        .bind(LEASE.as_secs_f64())
+        .bind(kinds)
+        .optional(conn)
+        .await
+    }
+
+    /// Keeps the job for longer. Returns whether it is still ours.
+    pub async fn renew(&self, conn: &mut AsyncPgConnection) -> Result<bool, AppError> {
+        let kept = sql(
+            "UPDATE jobs SET lease_until = now() + make_interval(secs => $3)
+            WHERE id = $1 AND fence = $2 AND state = 'running'",
+        )
+        .bind(self.id)
+        .bind(self.fence)
+        .bind(LEASE.as_secs_f64())
+        .run(conn)
+        .await?;
+        Ok(kept == 1)
+    }
+
+    /// Call this in the transaction that saves a result. It fails if another worker has the job now.
+    pub async fn check(&self, conn: &mut AsyncPgConnection) -> Result<(), AppError> {
+        let held: Option<i64> = sql("SELECT fence FROM jobs WHERE id = $1 AND fence = $2
+            AND state = 'running' FOR UPDATE")
+        .bind(self.id)
+        .bind(self.fence)
+        .value_locked(conn)
+        .await?;
+        if held.is_none() {
+            return Err(AppError::Conflict(
+                "Another worker has taken over this job.".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Ends the job, or puts it back in the queue if something changed in the meantime.
+    pub async fn finish(
+        &self,
+        conn: &mut AsyncPgConnection,
+        outcome: &Outcome,
+    ) -> Result<(), AppError> {
+        let (state, reason, result, delay) = match outcome {
+            Outcome::Done(result) => ("done", "", result.clone(), None),
+            Outcome::Partial(result) => ("partial", "", result.clone(), None),
+            Outcome::Failed(reason) => ("failed", reason.as_str(), Value::Null, None),
+            Outcome::Retry { reason, after } => {
+                let attempt = usize::try_from(self.attempts - 1).unwrap_or_default();
+                match (after, RETRIES.get(attempt)) {
+                    (Some(after), Some(delay)) => (
+                        "retry_wait",
+                        reason.as_str(),
+                        Value::Null,
+                        Some(after.as_secs().max(*delay)),
+                    ),
+                    (None, Some(delay)) => {
+                        ("retry_wait", reason.as_str(), Value::Null, Some(*delay))
+                    }
+                    (_, None) => ("failed", reason.as_str(), Value::Null, None),
+                }
+            }
+            Outcome::Wait { reason, until } => {
+                let wait = (*until - OffsetDateTime::now_utc()).whole_seconds().max(1);
+                (
+                    "queued",
+                    reason.as_str(),
+                    Value::Null,
+                    u64::try_from(wait).ok(),
+                )
+            }
+        };
+        // Spread out, so that many jobs don't try again at the same moment.
+        let delay = delay.map_or(0.0, |secs| {
+            Duration::from_secs(secs).as_secs_f64() * (1.0 + rand::random::<f64>() / 10.0)
+        });
+        sql("UPDATE jobs SET reason = $4, result = nullif($5, 'null'::jsonb), lease_until = NULL,
+                state = CASE WHEN again AND $3 <> 'retry_wait' THEN 'queued' ELSE $3 END,
+                due_at = now() + make_interval(secs => $6),
+                attempts = CASE WHEN again OR $3 = 'queued' THEN 0 ELSE attempts END,
+                finished_at = CASE WHEN $3 IN ('done', 'partial', 'failed') AND NOT again THEN now() END
+            WHERE id = $1 AND fence = $2 AND state = 'running'")
+        .bind(self.id)
+        .bind(self.fence)
+        .bind(state)
+        .bind(reason)
+        .bind(result)
+        .bind(delay)
+        .run(conn)
+        .await?;
+        if state == "failed" {
+            tracing::error!(job = %self.id, kind = self.kind, reason, "a job is parked");
+        }
+        Ok(())
+    }
+}
+
+/// How a job ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Done(Value),
+    /// Some of it worked, such as one of several sources.
+    Partial(Value),
+    /// Trying again wouldn't help.
+    Failed(String),
+    /// It may work later. Waits for at least `after`, if the other side asked for that.
+    Retry {
+        reason: String,
+        after: Option<Duration>,
     },
-    /// Adds records from another catalogue.
-    Import { xml: String },
-    /// Finds new and changed files in the bucket.
-    Scan,
-    /// Downloads a cover for an instance.
-    Cover { instance_id: Uuid, url: Url },
+    /// Nothing is wrong, but it isn't time yet, such as when a limit is used up.
+    Wait {
+        reason: String,
+        until: OffsetDateTime,
+    },
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct LookupResult {
-    pub candidates: Vec<Candidate>,
-    /// Pairs of a source and what went wrong
-    pub errors: Vec<(String, String)>,
+impl Outcome {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Done(_) => "done",
+            Self::Partial(_) => "partial",
+            Self::Failed(_) => "failed",
+            Self::Retry { .. } => "retry",
+            Self::Wait { .. } => "wait",
+        }
+    }
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImportResult {
-    pub added: Vec<Uuid>,
-    /// Titles of records that were already here
-    pub duplicates: Vec<String>,
-    pub untitled: usize,
-}
-
-/// A job and how far it has got.
-#[derive(Debug, Queryable, Selectable)]
-#[diesel(table_name = jobs, check_for_backend(diesel::pg::Pg))]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Status {
     pub id: Uuid,
+    pub kind: String,
     pub payload: Value,
     pub state: String,
+    pub attempts: i32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub due_at: OffsetDateTime,
     pub result: Option<Value>,
-    pub error: String,
+    pub reason: String,
+    pub correlation_id: Uuid,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }
 
-/// Adds a job to the queue, and returns its ID. Call [`AppState::new_job`]'s `notify_one` once it is committed.
-pub async fn add(conn: &mut AsyncPgConnection, job: &Job) -> Result<Uuid, AppError> {
-    let payload = serde_json::to_value(job).context("failed to store a job")?;
-    Ok(diesel::insert_into(jobs::table)
-        .values(jobs::payload.eq(payload))
-        .returning(jobs::id)
-        .get_result(conn)
-        .await?)
-}
+const STATUS: &str =
+    "SELECT id, kind, payload, state, attempts, due_at, result, reason, correlation_id,
+    created_at FROM jobs";
 
 pub async fn status(conn: &mut AsyncPgConnection, id: Uuid) -> Result<Status, AppError> {
-    jobs::table
-        .find(id)
-        .select(Status::as_select())
-        .first(conn)
-        .await
-        .optional()?
-        .ok_or(AppError::NotFound)
-}
-
-/// Runs jobs forever.
-pub async fn work(state: AppState) {
-    loop {
-        match run_next(&state).await {
-            Ok(true) => {}
-            Ok(false) => {
-                // The timeout finds jobs from other instances, and abandoned ones.
-                let _ = tokio::time::timeout(POLL_INTERVAL, state.new_job.notified()).await;
-            }
-            Err(error) => {
-                report("job queue failed", &error);
-                tokio::time::sleep(POLL_INTERVAL).await;
-            }
-        }
-    }
-}
-
-fn report(what: &str, error: &anyhow::Error) {
-    // Passed as an error, not text, so that Sentry gets each cause separately.
-    let error: &(dyn std::error::Error + 'static) = error.as_ref();
-    tracing::error!(error, "{what}");
-}
-
-/// Runs the next job, if there is one.
-pub async fn run_next(state: &AppState) -> anyhow::Result<bool> {
-    #[derive(QueryableByName)]
-    struct Claimed {
-        #[diesel(sql_type = sql_types::Uuid)]
-        id: Uuid,
-        #[diesel(sql_type = sql_types::Jsonb)]
-        payload: Value,
-        #[diesel(sql_type = sql_types::Integer)]
-        attempts: i32,
-    }
-    let claimed: Option<Claimed> = {
-        let mut conn = state.db.get().await?;
-        sql_query(
-            "UPDATE jobs SET state = 'running', attempts = attempts + 1,
-                run_at = now() + make_interval(secs => $1)
-            WHERE id = (SELECT id FROM jobs
-                WHERE state IN ('queued', 'running') AND run_at <= now()
-                ORDER BY run_at, created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
-            RETURNING id, payload, attempts",
-        )
-        .bind::<sql_types::Double, _>(LEASE.as_secs_f64())
-        .get_result(&mut conn)
-        .await
-        .optional()?
-    };
-    let Some(Claimed {
-        id,
-        payload,
-        attempts,
-    }) = claimed
-    else {
-        return Ok(false);
-    };
-
-    let result = if attempts > MAX_ATTEMPTS {
-        Err(anyhow!("the job was interrupted {MAX_ATTEMPTS} times"))
-    } else {
-        tokio::select! {
-            result = run(state, id, payload) => result,
-            error = keep_lease(state, id) => return Err(error),
-        }
-    };
-    if let Err(error) = result {
-        let text = format!("{error:#}").replace('\0', "");
-        report("job failed", &error);
-        let mut conn = state.db.get().await?;
-        diesel::update(jobs::table.find(id))
-            .set((jobs::state.eq("failed"), jobs::error.eq(text)))
-            .execute(&mut conn)
-            .await?;
-    }
-    Ok(true)
-}
-
-/// Only returns if it fails.
-async fn keep_lease(state: &AppState, id: Uuid) -> anyhow::Error {
-    loop {
-        tokio::time::sleep(LEASE / 3).await;
-        let renew = async {
-            let mut conn = state.db.get().await?;
-            sql_query("UPDATE jobs SET run_at = now() + make_interval(secs => $1) WHERE id = $2")
-                .bind::<sql_types::Double, _>(LEASE.as_secs_f64())
-                .bind::<sql_types::Uuid, _>(id)
-                .execute(&mut conn)
-                .await?;
-            anyhow::Ok(())
-        };
-        if let Err(error) = renew.await {
-            return error.context("failed to keep a job");
-        }
-    }
-}
-
-async fn run(state: &AppState, id: Uuid, payload: Value) -> anyhow::Result<()> {
-    match serde_json::from_value(payload).context("unknown job")? {
-        Job::Lookup { query, .. } => {
-            let result = lookup(state, &query).await?;
-            let mut conn = state.db.get().await?;
-            finish(&mut conn, id, &result).await?;
-        }
-        Job::Import { xml } => {
-            let mut conn = state.db.get().await?;
-            // Also marks the job as done, so that an interrupted import can't be repeated.
-            conn.transaction(async |conn| {
-                let result = import(conn, &xml).await?;
-                finish(conn, id, &result).await
-            })
-            .await?;
-        }
-        Job::Scan => {
-            let result = files::scan(state).await?;
-            let mut conn = state.db.get().await?;
-            finish(&mut conn, id, &result).await?;
-        }
-        Job::Cover { instance_id, url } => {
-            let file = sources::download(state, url).await?;
-            let jpeg = covers::convert(file).await?;
-            let mut conn = state.db.get().await?;
-            conn.transaction(async |conn| {
-                let cover = covers::add(conn, &jpeg).await?;
-                covers::set(conn, instance_id, Some(cover)).await?;
-                finish(conn, id, &()).await
-            })
-            .await?;
-        }
-    }
-    Ok(())
-}
-
-async fn finish(
-    conn: &mut AsyncPgConnection,
-    id: Uuid,
-    result: &impl Serialize,
-) -> Result<(), AppError> {
-    let result = serde_json::to_value(result).context("failed to store a job's result")?;
-    diesel::update(jobs::table.find(id))
-        .set((jobs::state.eq("done"), jobs::result.eq(result)))
-        .execute(conn)
+    let status = sql(format!("{STATUS} WHERE id = $1"))
+        .bind(id)
+        .optional(conn)
         .await?;
-    Ok(())
+    status.ok_or(AppError::NotFound)
 }
 
-async fn lookup(state: &AppState, query: &Query) -> anyhow::Result<LookupResult> {
-    let mut result = LookupResult::default();
-    for source in state.sources.iter() {
-        let cached: Option<Value> = {
-            let mut conn = state.db.get().await?;
-            sql_query(
-                "DELETE FROM lookup_cache WHERE fetched_at < now() - make_interval(days => 7)",
-            )
-            .execute(&mut conn)
-            .await?;
-            lookup_cache::table
-                .find((source.id(), query.key()))
-                .select(lookup_cache::candidates)
-                .first(&mut conn)
-                .await
-                .optional()?
-        };
-        if let Some(cached) = cached {
-            let cached: Vec<Candidate> = serde_json::from_value(cached)?;
-            result.candidates.extend(cached);
-            continue;
-        }
-        match source.search(state, query).await {
-            Ok(mut candidates) => {
-                for candidate in &mut candidates {
-                    // Postgres can't store this character, not even in JSON.
-                    candidate.original =
-                        candidate.original.replace("\\u0000", "").replace('\0', "");
-                    candidate.key = candidate.key.replace('\0', "");
-                }
-                let mut conn = state.db.get().await?;
-                diesel::insert_into(lookup_cache::table)
-                    .values((
-                        lookup_cache::source.eq(source.id()),
-                        lookup_cache::query.eq(query.key()),
-                        lookup_cache::candidates.eq(serde_json::to_value(&candidates)?),
-                    ))
-                    .on_conflict_do_nothing()
-                    .execute(&mut conn)
-                    .await?;
-                result.candidates.extend(candidates);
-            }
-            // One that is down shouldn't hide what the others know.
-            Err(error) => {
-                tracing::warn!("{} lookup failed: {error:#}", source.id());
-                result
-                    .errors
-                    .push((source.id().to_owned(), error.to_string()));
-            }
-        }
-    }
-    Ok(result)
+/// The newest jobs in any of these states, or in any state.
+pub async fn list(
+    conn: &mut AsyncPgConnection,
+    states: &[&str],
+    kind: &str,
+    limit: i64,
+) -> Result<Vec<Status>, AppError> {
+    sql(format!(
+        "{STATUS} WHERE (cardinality($1::text[]) = 0 OR state = ANY ($1)) AND ($2 = '' OR kind = $2)
+        ORDER BY created_at DESC, id LIMIT $3"
+    ))
+    .bind(states)
+    .bind(kind)
+    .bind(limit)
+    .all(conn)
+    .await
 }
 
-async fn import(conn: &mut AsyncPgConnection, xml: &str) -> Result<ImportResult, AppError> {
-    let mut result = ImportResult::default();
-    for (record, original) in marc::read(xml)? {
-        if record.title.is_empty() {
-            result.untitled += 1;
-        } else if !store::matching(conn, &record).await?.is_empty() {
-            result.duplicates.push(record.title);
-        } else {
-            let source = "marcxml";
-            let instance_id =
-                store::create(conn, &record, &store::all_from(&record, source), None).await?;
-            let candidate = Candidate {
-                source: source.to_owned(),
-                key: marc::control_number(&original),
-                format: source.to_owned(),
-                original,
-                record,
-            };
-            store::keep_original(conn, instance_id, &candidate).await?;
-            result.added.push(instance_id);
-        }
-    }
-    Ok(result)
-}
-
-/// Removes what is no longer needed, every hour.
-pub async fn keep_house(state: AppState) {
-    let mut interval = tokio::time::interval(Duration::from_secs(3600));
-    loop {
-        interval.tick().await;
-        if let Err(error) = clean_up(&state).await {
-            report("clean-up failed", &error);
-        }
-    }
-}
-
-pub async fn clean_up(state: &AppState) -> anyhow::Result<()> {
-    let mut conn = state.db.get().await?;
-    auth::delete_expired_sessions(&mut conn).await?;
-    covers::delete_unused(&mut conn).await?;
-    diesel::delete(
-        jobs::table
-            .filter(jobs::state.eq_any(["done", "failed"]))
-            .filter(jobs::created_at.lt(OffsetDateTime::now_utc() - time::Duration::days(30))),
-    )
-    .execute(&mut conn)
+/// Starts a job again that failed or is waiting to.
+pub async fn retry(conn: &mut AsyncPgConnection, id: Uuid) -> Result<(), AppError> {
+    let changed = sql("UPDATE jobs SET state = 'queued', attempts = 0, due_at = now(), finished_at = NULL
+        WHERE id = $1 AND state IN ('failed', 'retry_wait', 'partial')
+            AND (dedupe_key IS NULL OR state = 'retry_wait' OR NOT EXISTS (SELECT FROM jobs AS other
+                WHERE other.dedupe_key = jobs.dedupe_key AND other.state IN ('queued', 'running', 'retry_wait')))")
+    .bind(id)
+    .run(conn)
     .await?;
-    circulation::expire_holds(&mut conn, &state.config, circulation::today()).await?;
+    if changed == 0 {
+        status(conn, id).await?;
+        return Err(AppError::Conflict(
+            "This job can’t be started again.".to_owned(),
+        ));
+    }
     Ok(())
 }

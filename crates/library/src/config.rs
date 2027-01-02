@@ -3,15 +3,17 @@ use std::{
     fmt::Display,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     num::NonZeroU32,
+    path::PathBuf,
     str::FromStr,
     time::Duration,
 };
 
 use anyhow::{Context, anyhow, bail, ensure};
+use base64::{Engine, prelude::BASE64_STANDARD};
 use sentry::types::Dsn;
 use url::Url;
 
-use crate::security_txt::SecurityTxt;
+use crate::{security_txt::SecurityTxt, sources::Endpoints};
 
 /// Application settings, read from environment variables once at startup.
 // No `Debug`, because `database_url` can contain a password.
@@ -47,16 +49,28 @@ pub struct Config {
     pub oidc: OidcConfig,
     /// `SESSION_DAYS`. How long a sign-in lasts.
     pub session_days: u16,
-    /// `LOAN_DAYS`
-    pub loan_days: u16,
-    /// `MAX_RENEWALS`
-    pub max_renewals: u16,
-    /// `PICKUP_DAYS`. How long a copy is set aside for someone who placed a hold.
-    pub pickup_days: u16,
-    /// `METADATA_CONTACT`. An email address or URL sent to metadata sources that ask for one.
+    /// `SECRET_KEY` (required), 32 bytes in Base64. Encrypts what the identity provider issued.
+    pub secret_key: [u8; 32],
+    /// `READER_PAIRING`. Whether reading apps that only know usernames and passwords can be paired.
+    pub reader_pairing: bool,
+    /// `DEVICE_UNUSED_DAYS`. A reading app that isn't used for this long has to be paired again.
+    pub device_unused_days: u16,
+    /// `LIBRARY_NAME`. Who holds the copies.
+    pub library_name: String,
+    /// `METADATA_CONTACT`. An email address or URL for the catalogues that are asked about books.
     pub metadata_contact: Option<String>,
-    /// There are no digital files without it.
-    pub bucket: Option<BucketConfig>,
+    /// `TRUSTED_PROXIES`. Networks, such as `10.0.0.0/8`, whose `X-Forwarded-For` is believed.
+    pub trusted_proxies: Vec<Network>,
+    /// `HSTS_INCLUDE_SUBDOMAINS`
+    pub hsts_subdomains: bool,
+    /// Missing unless `S3_BUCKET` is set. Then there are no files.
+    pub storage: Option<StorageConfig>,
+    pub acquisition: AcquisitionConfig,
+    pub processor: ProcessorConfig,
+    /// Missing unless `BACKUP_BUCKET` is set.
+    pub backup: Option<BackupConfig>,
+    /// Where the catalogues are. Only tests change this.
+    pub endpoints: Endpoints,
 }
 
 /// How people sign in.
@@ -70,11 +84,29 @@ pub struct OidcConfig {
     pub client_secret: String,
     /// `OIDC_SCOPES`, separated by spaces
     pub scopes: String,
-    /// `OIDC_LIBRARIAN_CLAIM`. Librarians are those for whom this claim is, or contains, the value
-    /// below.
-    pub librarian_claim: String,
-    /// `OIDC_LIBRARIAN_VALUE`
-    pub librarian_value: String,
+    /// `OIDC_GROUPS_POINTER`. Where the groups are in the claims, as a JSON pointer
+    pub groups_pointer: String,
+    /// `OIDC_GROUPS_FROM`. The only place that groups are read from after a browser sign-in
+    pub groups_from: GroupSource,
+    /// `OIDC_USERS_GROUP`. Everyone has to be in this group.
+    pub users_group: String,
+    /// `OIDC_LIBRARIANS_GROUP`
+    pub librarians_group: String,
+    /// `OIDC_API_AUDIENCE`. Reading apps can use access tokens for this audience.
+    pub api_audience: Option<String>,
+    /// `OIDC_NATIVE_CLIENTS`, separated by spaces. The reading apps that are registered with the
+    /// provider
+    pub native_clients: Vec<String>,
+    /// `OIDC_GROUP_RECHECK_SECS`. How old the groups can be before the provider is asked again
+    pub group_recheck: Duration,
+    /// `OIDC_GROUP_MAX_SECS`. How old the groups can be while the provider doesn't answer
+    pub group_max: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupSource {
+    IdToken,
+    Userinfo,
 }
 
 impl OidcConfig {
@@ -84,19 +116,131 @@ impl OidcConfig {
             client_id,
             client_secret,
             scopes: "openid profile email".to_owned(),
-            librarian_claim: "groups".to_owned(),
-            librarian_value: "librarian".to_owned(),
+            groups_pointer: "/groups".to_owned(),
+            groups_from: GroupSource::IdToken,
+            users_group: "library_users".to_owned(),
+            librarians_group: "library_librarians".to_owned(),
+            api_audience: None,
+            native_clients: Vec::new(),
+            group_recheck: Duration::from_secs(3600),
+            group_max: Duration::from_hours(24),
         }
     }
 }
 
-/// Where digital files are. Credentials and the endpoint come from the usual `AWS_` variables.
+/// Where files are. Credentials come from the usual `AWS_` variables. The web process and the worker
+/// should each have their own.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BucketConfig {
+pub struct StorageConfig {
     /// `S3_BUCKET`
-    pub name: String,
-    /// `S3_PREFIX`. Only files under it are used.
-    pub prefix: String,
+    pub bucket: String,
+    /// `AWS_ENDPOINT_URL`. Browsers and reading apps have to reach it too. By default, AWS's own.
+    pub endpoint: Option<Url>,
+    /// `AWS_REGION`
+    pub region: String,
+    /// `S3_PATH_STYLE`. Whether the bucket is in the path instead of the host name
+    pub path_style: bool,
+    /// `S3_ENCRYPTION`: `AES256`, `aws:kms`, or `none` if the service encrypts by itself
+    pub encryption: Option<String>,
+    /// `DOWNLOAD_LINK_SECS`, at most 300
+    pub download_link: Duration,
+    /// `UPLOAD_FORM_SECS`
+    pub upload_form: Duration,
+    /// `MAX_BOOK_BYTES`
+    pub max_book: u64,
+    /// `MAX_COVER_BYTES`
+    pub max_cover: u64,
+    /// `AWS_ACCESS_KEY_ID_FILE` and `AWS_SECRET_ACCESS_KEY_FILE`, instead of those variables themselves
+    pub key_files: Option<(PathBuf, PathBuf)>,
+}
+
+/// How digital editions are found and fetched without anyone asking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcquisitionConfig {
+    /// `ACQUIRE_ON_PUBLISH`
+    pub on_publish: bool,
+    /// `ACQUIRE_DAILY_AT`, such as `03:00` in UTC
+    pub daily_at: time::Time,
+    /// `ACQUIRE_JITTER_MINUTES`. Each library starts up to this much later.
+    pub jitter_minutes: u16,
+    /// `ACQUIRE_FORMATS`, in order of preference
+    pub formats: Vec<String>,
+    /// `ACQUIRE_SOURCES`, in order of preference
+    pub sources: Vec<String>,
+    /// `GUTENBERG_MIRROR`. Files are only fetched from here, never from the main site.
+    pub gutenberg_mirror: Option<Url>,
+    /// `GUTENBERG_CATALOG`. The offline catalog, in RDF or CSV
+    pub gutenberg_catalog: Url,
+    /// `ACQUIRE_DAILY_BYTES`
+    pub daily_bytes: u64,
+}
+
+/// How files are checked. Nothing in them is trusted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcessorConfig {
+    /// `PROCESSOR_URL`. A separate container without a network. By default, a child process.
+    pub url: Option<Url>,
+    /// `EPUBCHECK`. The command that checks an EPUB, such as `java -jar /opt/epubcheck.jar`
+    pub epubcheck: Vec<String>,
+    /// `CLAMD_ADDRESS`, such as `clamav:3310`. Files aren't scanned for malware without it.
+    pub clamd: Option<String>,
+    /// The program that reads untrusted files. By default, this one.
+    pub program: Option<PathBuf>,
+}
+
+/// Where backups are. It should be another account than the files.
+// No `Debug`, because it contains secrets.
+#[derive(Clone)]
+pub struct BackupConfig {
+    /// `BACKUP_BUCKET`
+    pub bucket: String,
+    /// `BACKUP_ENDPOINT_URL`, `BACKUP_REGION` and `BACKUP_PATH_STYLE`
+    pub endpoint: Option<Url>,
+    pub region: String,
+    pub path_style: bool,
+    /// `BACKUP_ACCESS_KEY_ID` and `BACKUP_SECRET_ACCESS_KEY`
+    pub access_key: String,
+    pub secret_key: String,
+    /// `BACKUP_KEY`, 32 bytes in Base64. Nobody can read a backup without it.
+    pub key: [u8; 32],
+    /// `BACKUP_KEEP_DAYS`
+    pub keep_days: u16,
+}
+
+/// A range of addresses, such as `10.0.0.0/8`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Network {
+    address: IpAddr,
+    bits: u32,
+}
+
+impl Network {
+    pub fn contains(self, address: IpAddr) -> bool {
+        let number = |address: IpAddr| match address {
+            IpAddr::V4(v4) => (u128::from(v4.to_bits()) << 96, 32),
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => (u128::from(v4.to_bits()) << 96, 32),
+                None => (v6.to_bits(), 128),
+            },
+        };
+        let ((network, size), (address, other)) = (number(self.address), number(address));
+        size == other && (self.bits == 0 || (network ^ address) >> (128 - self.bits) == 0)
+    }
+}
+
+impl FromStr for Network {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (address, bits) = text
+            .split_once('/')
+            .map_or((text, None), |(a, b)| (a, Some(b)));
+        let address: IpAddr = address.parse()?;
+        let most = if address.is_ipv4() { 32 } else { 128 };
+        let bits = bits.map_or(Ok(most), str::parse)?;
+        ensure!(bits <= most, "the prefix is too long");
+        Ok(Self { address, bits })
+    }
 }
 
 /// Settings for [`crate::reporting`]. By default, nothing is sent.
@@ -122,7 +266,12 @@ type Vars<'a> = &'a dyn Fn(&str) -> Result<String, env::VarError>;
 
 impl Config {
     /// Default settings for everything except what every deployment has to choose.
-    pub fn new(database_url: String, public_url: Url, oidc: OidcConfig) -> Self {
+    pub fn new(
+        database_url: String,
+        public_url: Url,
+        oidc: OidcConfig,
+        secret_key: [u8; 32],
+    ) -> Self {
         let request_timeout = Duration::from_secs(30);
         Self {
             addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3000),
@@ -142,12 +291,19 @@ impl Config {
             sentry: SentryConfig::default(),
             public_url,
             oidc,
-            session_days: 7,
-            loan_days: 21,
-            max_renewals: 2,
-            pickup_days: 7,
+            session_days: 14,
+            secret_key,
+            reader_pairing: false,
+            device_unused_days: 365,
+            library_name: "Library".to_owned(),
             metadata_contact: None,
-            bucket: None,
+            trusted_proxies: Vec::new(),
+            hsts_subdomains: false,
+            storage: None,
+            acquisition: AcquisitionConfig::default(),
+            processor: ProcessorConfig::default(),
+            backup: None,
+            endpoints: Endpoints::default(),
         }
     }
 
@@ -155,6 +311,7 @@ impl Config {
         Self::from_vars(&|name| env::var(name))
     }
 
+    #[expect(clippy::too_many_lines, reason = "one step after another")]
     fn from_vars(vars: Vars) -> anyhow::Result<Self> {
         let database_url =
             sensitive_var(vars, "DATABASE_URL")?.context("DATABASE_URL is not set")?;
@@ -172,9 +329,28 @@ impl Config {
             sensitive_var(vars, "OIDC_CLIENT_SECRET")?.context("OIDC_CLIENT_SECRET is not set")?,
         );
         oidc.scopes = var_or(vars, "OIDC_SCOPES", oidc.scopes)?;
-        oidc.librarian_claim = var_or(vars, "OIDC_LIBRARIAN_CLAIM", oidc.librarian_claim)?;
-        oidc.librarian_value = var_or(vars, "OIDC_LIBRARIAN_VALUE", oidc.librarian_value)?;
-        let mut config = Self::new(database_url, public_url, oidc);
+        ensure!(
+            oidc.scopes.split(' ').any(|scope| scope == "openid"),
+            "invalid OIDC_SCOPES: expected `openid` among them"
+        );
+        oidc.groups_pointer = var_or(vars, "OIDC_GROUPS_POINTER", oidc.groups_pointer)?;
+        ensure!(
+            oidc.groups_pointer.starts_with('/'),
+            "invalid OIDC_GROUPS_POINTER: expected a JSON pointer such as /groups"
+        );
+        oidc.groups_from = var_or(vars, "OIDC_GROUPS_FROM", oidc.groups_from)?;
+        oidc.users_group = var_or(vars, "OIDC_USERS_GROUP", oidc.users_group)?;
+        oidc.librarians_group = var_or(vars, "OIDC_LIBRARIANS_GROUP", oidc.librarians_group)?;
+        ensure!(
+            oidc.users_group != oidc.librarians_group,
+            "OIDC_USERS_GROUP and OIDC_LIBRARIANS_GROUP must be different"
+        );
+        oidc.api_audience = var(vars, "OIDC_API_AUDIENCE")?;
+        oidc.native_clients = words(vars, "OIDC_NATIVE_CLIENTS")?.unwrap_or_default();
+        oidc.group_recheck = positive_secs(vars, "OIDC_GROUP_RECHECK_SECS", oidc.group_recheck)?;
+        oidc.group_max = positive_secs(vars, "OIDC_GROUP_MAX_SECS", oidc.group_max)?;
+        let secret_key = key(vars, "SECRET_KEY")?.context("SECRET_KEY is not set")?;
+        let mut config = Self::new(database_url, public_url, oidc, secret_key);
 
         config.addr.set_ip(var_or(vars, "HOST", config.addr.ip())?);
         config
@@ -216,9 +392,17 @@ impl Config {
         )?;
         config.sentry = SentryConfig::from_vars(vars)?;
         config.session_days = positive_days(vars, "SESSION_DAYS", config.session_days)?;
-        config.loan_days = positive_days(vars, "LOAN_DAYS", config.loan_days)?;
-        config.max_renewals = var_or(vars, "MAX_RENEWALS", config.max_renewals)?;
-        config.pickup_days = positive_days(vars, "PICKUP_DAYS", config.pickup_days)?;
+        config.reader_pairing = var_or(vars, "READER_PAIRING", config.reader_pairing)?;
+        config.device_unused_days =
+            positive_days(vars, "DEVICE_UNUSED_DAYS", config.device_unused_days)?;
+        config.library_name = var_or(vars, "LIBRARY_NAME", config.library_name)?;
+        config.hsts_subdomains = var_or(vars, "HSTS_INCLUDE_SUBDOMAINS", config.hsts_subdomains)?;
+        for network in words(vars, "TRUSTED_PROXIES")?.unwrap_or_default() {
+            let network = network.parse();
+            config
+                .trusted_proxies
+                .push(network.context("invalid TRUSTED_PROXIES")?);
+        }
         config.metadata_contact = var(vars, "METADATA_CONTACT")?;
         // It is sent in a header.
         ensure!(
@@ -228,14 +412,169 @@ impl Config {
                 .all(|contact| contact.bytes().all(|b| b.is_ascii_graphic())),
             "invalid METADATA_CONTACT: expected an email address or URL"
         );
-        config.bucket = var(vars, "S3_BUCKET")?.map(|name| BucketConfig {
-            name,
-            prefix: String::new(),
-        });
-        if let (Some(bucket), Some(prefix)) = (&mut config.bucket, var(vars, "S3_PREFIX")?) {
-            bucket.prefix = prefix;
-        }
+        config.storage = StorageConfig::from_vars(vars, &config.public_url)?;
+        config.acquisition = AcquisitionConfig::from_vars(vars)?;
+        config.processor = ProcessorConfig::from_vars(vars)?;
+        config.backup = BackupConfig::from_vars(vars)?;
         Ok(config)
+    }
+}
+
+impl ProcessorConfig {
+    /// For the process that checks files, which gets none of the other settings.
+    pub fn from_env() -> anyhow::Result<Self> {
+        Self::from_vars(&|name| env::var(name))
+    }
+
+    fn from_vars(vars: Vars) -> anyhow::Result<Self> {
+        Ok(Self {
+            url: var(vars, "PROCESSOR_URL")?,
+            epubcheck: words(vars, "EPUBCHECK")?.unwrap_or_default(),
+            clamd: var(vars, "CLAMD_ADDRESS")?,
+            program: None,
+        })
+    }
+}
+
+impl StorageConfig {
+    fn from_vars(vars: Vars, public_url: &Url) -> anyhow::Result<Option<Self>> {
+        let Some(bucket) = var(vars, "S3_BUCKET")? else {
+            return Ok(None);
+        };
+        let endpoint: Option<Url> = var(vars, "AWS_ENDPOINT_URL")?;
+        let encryption: String = var_or(vars, "S3_ENCRYPTION", "AES256".to_owned())?;
+        let storage = Self {
+            bucket,
+            path_style: var_or(vars, "S3_PATH_STYLE", endpoint.is_some())?,
+            region: var_or(vars, "AWS_REGION", "us-east-1".to_owned())?,
+            encryption: (encryption != "none").then_some(encryption),
+            download_link: positive_secs(vars, "DOWNLOAD_LINK_SECS", Duration::from_secs(300))?,
+            upload_form: positive_secs(vars, "UPLOAD_FORM_SECS", Duration::from_secs(3600))?,
+            max_book: var_or(vars, "MAX_BOOK_BYTES", 512 << 20)?,
+            max_cover: var_or(vars, "MAX_COVER_BYTES", 15 << 20)?,
+            key_files: var(vars, "AWS_ACCESS_KEY_ID_FILE")?
+                .zip(var(vars, "AWS_SECRET_ACCESS_KEY_FILE")?),
+            endpoint,
+        };
+        ensure!(
+            storage.download_link <= Duration::from_secs(300),
+            "invalid DOWNLOAD_LINK_SECS: expected at most 300"
+        );
+        // Files would otherwise be part of the app for browsers. Ports make no difference to cookies,
+        // but development needs them.
+        let same = storage.endpoint.as_ref().is_some_and(|endpoint| {
+            endpoint.host_str() == public_url.host_str() && public_url.scheme() == "https"
+        });
+        ensure!(
+            !same,
+            "AWS_ENDPOINT_URL and PUBLIC_URL must have different host names"
+        );
+        Ok(Some(storage))
+    }
+}
+
+impl Default for AcquisitionConfig {
+    fn default() -> Self {
+        let words = |words: &str| words.split(' ').map(str::to_owned).collect();
+        #[expect(clippy::expect_used, reason = "the address is a constant")]
+        let catalog = "https://www.gutenberg.org/cache/epub/feeds/rdf-files.tar.bz2"
+            .parse()
+            .expect("the address must be valid");
+        Self {
+            on_publish: true,
+            daily_at: time::macros::time!(3:00),
+            jitter_minutes: 30,
+            formats: words("application/epub+zip application/pdf text/plain"),
+            sources: words("gutenberg lc_open_access"),
+            gutenberg_mirror: None,
+            gutenberg_catalog: catalog,
+            daily_bytes: 2 << 30,
+        }
+    }
+}
+
+impl AcquisitionConfig {
+    fn from_vars(vars: Vars) -> anyhow::Result<Self> {
+        let defaults = Self::default();
+        let daily_at = var::<String>(vars, "ACQUIRE_DAILY_AT")?.map(|text| {
+            time::Time::parse(&text, time::macros::format_description!("[hour]:[minute]"))
+                .with_context(|| {
+                    format!("invalid ACQUIRE_DAILY_AT `{text}`: expected a time such as 03:00")
+                })
+        });
+        let formats = words(vars, "ACQUIRE_FORMATS")?.map(|formats| {
+            let media_type = |format: String| match format.as_str() {
+                "epub" => Ok("application/epub+zip".to_owned()),
+                "pdf" => Ok("application/pdf".to_owned()),
+                "txt" => Ok("text/plain".to_owned()),
+                _ => Err(anyhow!(
+                    "invalid ACQUIRE_FORMATS: expected epub, pdf or txt"
+                )),
+            };
+            formats.into_iter().map(media_type).collect()
+        });
+        let sources = words(vars, "ACQUIRE_SOURCES")?.unwrap_or(defaults.sources);
+        ensure!(
+            sources
+                .iter()
+                .all(|source| ["gutenberg", "lc_open_access"].contains(&source.as_str())),
+            "invalid ACQUIRE_SOURCES: expected gutenberg or lc_open_access"
+        );
+        let mut mirror: Option<Url> = var(vars, "GUTENBERG_MIRROR")?;
+        if let Some(mirror) = &mut mirror {
+            ensure!(
+                mirror
+                    .host_str()
+                    .is_some_and(|host| !matches!(host, "www.gutenberg.org" | "gutenberg.org")),
+                "invalid GUTENBERG_MIRROR: the main site doesn't allow automatic downloads"
+            );
+            if !mirror.path().ends_with('/') {
+                mirror.set_path(&format!("{}/", mirror.path()));
+            }
+        }
+        Ok(Self {
+            on_publish: var_or(vars, "ACQUIRE_ON_PUBLISH", defaults.on_publish)?,
+            daily_at: daily_at.transpose()?.unwrap_or(defaults.daily_at),
+            jitter_minutes: var_or(vars, "ACQUIRE_JITTER_MINUTES", defaults.jitter_minutes)?,
+            formats: formats.transpose()?.unwrap_or(defaults.formats),
+            sources,
+            gutenberg_mirror: mirror,
+            gutenberg_catalog: var_or(vars, "GUTENBERG_CATALOG", defaults.gutenberg_catalog)?,
+            daily_bytes: var_or(vars, "ACQUIRE_DAILY_BYTES", defaults.daily_bytes)?,
+        })
+    }
+}
+
+impl BackupConfig {
+    fn from_vars(vars: Vars) -> anyhow::Result<Option<Self>> {
+        let Some(bucket) = var(vars, "BACKUP_BUCKET")? else {
+            return Ok(None);
+        };
+        let secret =
+            |name: &str| sensitive_var(vars, name)?.with_context(|| format!("{name} is not set"));
+        let endpoint: Option<Url> = var(vars, "BACKUP_ENDPOINT_URL")?;
+        Ok(Some(Self {
+            bucket,
+            path_style: var_or(vars, "BACKUP_PATH_STYLE", endpoint.is_some())?,
+            endpoint,
+            region: var_or(vars, "BACKUP_REGION", "us-east-1".to_owned())?,
+            access_key: secret("BACKUP_ACCESS_KEY_ID")?,
+            secret_key: secret("BACKUP_SECRET_ACCESS_KEY")?,
+            key: key(vars, "BACKUP_KEY")?.context("BACKUP_KEY is not set")?,
+            keep_days: positive_days(vars, "BACKUP_KEEP_DAYS", 30)?,
+        }))
+    }
+}
+
+impl FromStr for GroupSource {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "id_token" => Ok(Self::IdToken),
+            "userinfo" => Ok(Self::Userinfo),
+            _ => bail!("expected `id_token` or `userinfo`"),
+        }
     }
 }
 
@@ -326,16 +665,47 @@ fn positive_secs(vars: Vars, name: &str, default: Duration) -> anyhow::Result<Du
     Ok(value)
 }
 
-// Neither parse errors nor non-Unicode environment errors may expose the value.
+/// Values with spaces or commas between them.
+fn words(vars: Vars, name: &str) -> anyhow::Result<Option<Vec<String>>> {
+    let text: Option<String> = var(vars, name)?;
+    Ok(text.map(|text| {
+        let words = text.split([' ', ',']).filter(|word| !word.is_empty());
+        words.map(str::to_owned).collect()
+    }))
+}
+
+/// 32 random bytes in Base64, as `openssl rand -base64 32` makes them.
+fn key(vars: Vars, name: &str) -> anyhow::Result<Option<[u8; 32]>> {
+    let Some(text) = sensitive_var::<String>(vars, name)? else {
+        return Ok(None);
+    };
+    let key = BASE64_STANDARD
+        .decode(text.trim())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok());
+    let key = key.with_context(|| format!("invalid {name}: expected 32 bytes in Base64"))?;
+    Ok(Some(key))
+}
+
+/// A variable whose value must never be shown, not even in an error. It can be in the file that
+/// `NAME_FILE` names instead.
 fn sensitive_var<T: FromStr>(vars: Vars, name: &str) -> anyhow::Result<Option<T>> {
-    match vars(name) {
-        Ok(value) => value
-            .parse()
-            .map(Some)
-            .map_err(|_parse_error| anyhow!("invalid {name}")),
-        Err(env::VarError::NotPresent) => Ok(None),
+    let value = match vars(name) {
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => {
+            let Some(path) = var::<String>(vars, &format!("{name}_FILE"))? else {
+                return Ok(None);
+            };
+            let text = std::fs::read_to_string(&path);
+            let text = text.with_context(|| format!("failed to read {name}_FILE"))?;
+            text.trim_end_matches(['\r', '\n']).to_owned()
+        }
         Err(env::VarError::NotUnicode(_)) => bail!("invalid {name}"),
-    }
+    };
+    value
+        .parse()
+        .map(Some)
+        .map_err(|_parse_error| anyhow!("invalid {name}"))
 }
 
 fn var<T>(vars: Vars, name: &str) -> anyhow::Result<Option<T>>
@@ -363,6 +733,7 @@ pub(crate) fn test_config(database_url: &str) -> Config {
             "library".to_owned(),
             "secret".to_owned(),
         ),
+        [1; 32],
     )
 }
 
@@ -374,11 +745,14 @@ mod tests {
 
     const DATABASE_URL: (&str, &str) = ("DATABASE_URL", "postgres://localhost/app");
 
-    const REQUIRED: [(&str, &str); 4] = [
+    const KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+
+    const REQUIRED: [(&str, &str); 5] = [
         ("PUBLIC_URL", "https://library.example.com"),
         ("OIDC_ISSUER_URL", "https://id.example.com"),
         ("OIDC_CLIENT_ID", "library"),
         ("OIDC_CLIENT_SECRET", "secret"),
+        ("SECRET_KEY", KEY),
     ];
 
     /// Adds the other required settings.
@@ -395,6 +769,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "one list of cases")]
     fn every_setting_is_read() {
         let config = parse(&[
             DATABASE_URL,
@@ -415,15 +790,51 @@ mod tests {
             ("SENTRY_TRACES_SAMPLE_RATE", "0.5"),
             ("SENTRY_TRUST_INCOMING_TRACES", "true"),
             ("OIDC_SCOPES", "openid groups"),
-            ("OIDC_LIBRARIAN_CLAIM", "roles"),
-            ("OIDC_LIBRARIAN_VALUE", "staff"),
+            ("OIDC_GROUPS_POINTER", "/realm/roles"),
+            ("OIDC_GROUPS_FROM", "userinfo"),
+            ("OIDC_USERS_GROUP", "u1"),
+            ("OIDC_LIBRARIANS_GROUP", "l1"),
+            ("OIDC_API_AUDIENCE", "https://library.example.com/opds/"),
+            ("OIDC_NATIVE_CLIENTS", "reader other"),
+            ("OIDC_GROUP_RECHECK_SECS", "60"),
+            ("OIDC_GROUP_MAX_SECS", "600"),
             ("SESSION_DAYS", "1"),
-            ("LOAN_DAYS", "14"),
-            ("MAX_RENEWALS", "0"),
-            ("PICKUP_DAYS", "3"),
+            ("READER_PAIRING", "true"),
+            ("DEVICE_UNUSED_DAYS", "30"),
+            ("LIBRARY_NAME", "Example Library"),
+            ("TRUSTED_PROXIES", "10.0.0.0/8, ::1"),
+            ("HSTS_INCLUDE_SUBDOMAINS", "true"),
             ("METADATA_CONTACT", "library@example.com"),
             ("S3_BUCKET", "books"),
-            ("S3_PREFIX", "library/"),
+            ("AWS_ENDPOINT_URL", "https://s3.example.org"),
+            ("AWS_REGION", "eu-west-1"),
+            ("S3_PATH_STYLE", "false"),
+            ("S3_ENCRYPTION", "none"),
+            ("DOWNLOAD_LINK_SECS", "60"),
+            ("UPLOAD_FORM_SECS", "600"),
+            ("MAX_BOOK_BYTES", "10"),
+            ("MAX_COVER_BYTES", "5"),
+            ("AWS_ACCESS_KEY_ID_FILE", "/run/id"),
+            ("AWS_SECRET_ACCESS_KEY_FILE", "/run/key"),
+            ("ACQUIRE_ON_PUBLISH", "false"),
+            ("ACQUIRE_DAILY_AT", "04:30"),
+            ("ACQUIRE_JITTER_MINUTES", "0"),
+            ("ACQUIRE_FORMATS", "pdf epub"),
+            ("ACQUIRE_SOURCES", "gutenberg"),
+            ("GUTENBERG_MIRROR", "https://mirror.example/gutenberg"),
+            ("GUTENBERG_CATALOG", "https://mirror.example/catalog.csv.gz"),
+            ("ACQUIRE_DAILY_BYTES", "1000"),
+            ("PROCESSOR_URL", "http://processor:3001"),
+            ("EPUBCHECK", "java -jar /epubcheck.jar"),
+            ("CLAMD_ADDRESS", "clamav:3310"),
+            ("BACKUP_BUCKET", "backups"),
+            ("BACKUP_ENDPOINT_URL", "https://s3.example.net"),
+            ("BACKUP_REGION", "r"),
+            ("BACKUP_PATH_STYLE", "false"),
+            ("BACKUP_ACCESS_KEY_ID", "id"),
+            ("BACKUP_SECRET_ACCESS_KEY", "secret"),
+            ("BACKUP_KEY", KEY),
+            ("BACKUP_KEEP_DAYS", "3"),
         ])
         .unwrap();
 
@@ -450,19 +861,117 @@ mod tests {
         assert_eq!(config.oidc.client_id, "library");
         assert_eq!(config.oidc.client_secret, "secret");
         assert_eq!(config.oidc.scopes, "openid groups");
-        assert_eq!(config.oidc.librarian_claim, "roles");
-        assert_eq!(config.oidc.librarian_value, "staff");
+        assert_eq!(config.oidc.groups_pointer, "/realm/roles");
+        assert_eq!(config.oidc.groups_from, GroupSource::Userinfo);
+        assert_eq!(config.oidc.users_group, "u1");
+        assert_eq!(config.oidc.librarians_group, "l1");
+        let audience = config.oidc.api_audience.as_deref();
+        assert_eq!(audience, Some("https://library.example.com/opds/"));
+        assert_eq!(config.oidc.native_clients, ["reader", "other"]);
+        assert_eq!(config.oidc.group_recheck.as_secs(), 60);
+        assert_eq!(config.oidc.group_max.as_secs(), 600);
+        assert_eq!(config.secret_key, [1; 32]);
         assert_eq!(config.session_days, 1);
-        assert_eq!(config.loan_days, 14);
-        assert_eq!(config.max_renewals, 0);
-        assert_eq!(config.pickup_days, 3);
+        assert!(config.reader_pairing && config.hsts_subdomains);
+        assert_eq!(config.device_unused_days, 30);
+        assert_eq!(config.library_name, "Example Library");
+        let trusted = |address: &str| {
+            let address = address.parse().unwrap();
+            config
+                .trusted_proxies
+                .iter()
+                .any(|network| network.contains(address))
+        };
+        assert!(trusted("10.1.2.3") && trusted("::ffff:10.1.2.3") && trusted("::1"));
+        assert!(!trusted("11.1.2.3") && !trusted("::2"));
+        let contact = config.metadata_contact.as_deref();
+        assert_eq!(contact, Some("library@example.com"));
+        let storage = StorageConfig {
+            bucket: "books".to_owned(),
+            endpoint: Some("https://s3.example.org".parse().unwrap()),
+            region: "eu-west-1".to_owned(),
+            path_style: false,
+            encryption: None,
+            download_link: Duration::from_secs(60),
+            upload_form: Duration::from_secs(600),
+            max_book: 10,
+            max_cover: 5,
+            key_files: Some(("/run/id".into(), "/run/key".into())),
+        };
+        assert_eq!(config.storage, Some(storage));
+        let acquisition = AcquisitionConfig {
+            on_publish: false,
+            daily_at: time::macros::time!(4:30),
+            jitter_minutes: 0,
+            formats: vec![
+                "application/pdf".to_owned(),
+                "application/epub+zip".to_owned(),
+            ],
+            sources: vec!["gutenberg".to_owned()],
+            gutenberg_mirror: Some("https://mirror.example/gutenberg/".parse().unwrap()),
+            gutenberg_catalog: "https://mirror.example/catalog.csv.gz".parse().unwrap(),
+            daily_bytes: 1000,
+        };
+        assert_eq!(config.acquisition, acquisition);
         assert_eq!(
-            config.metadata_contact.as_deref(),
-            Some("library@example.com")
+            config.processor.url.unwrap().as_str(),
+            "http://processor:3001/"
         );
-        let bucket = config.bucket.unwrap();
-        assert_eq!(bucket.name, "books");
-        assert_eq!(bucket.prefix, "library/");
+        assert_eq!(
+            config.processor.epubcheck,
+            ["java", "-jar", "/epubcheck.jar"]
+        );
+        assert_eq!(config.processor.clamd.as_deref(), Some("clamav:3310"));
+        let backup = config.backup.unwrap();
+        assert_eq!(
+            (backup.bucket.as_str(), backup.region.as_str()),
+            ("backups", "r")
+        );
+        assert_eq!(
+            (backup.access_key.as_str(), backup.secret_key.as_str()),
+            ("id", "secret")
+        );
+        assert_eq!(
+            (backup.key, backup.keep_days, backup.path_style),
+            ([1; 32], 3, false)
+        );
+    }
+
+    #[test]
+    fn secrets_can_be_in_files() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "from a file\n").unwrap();
+        let path = file.path().to_str().unwrap();
+        let mut vars = vec![DATABASE_URL, ("OIDC_CLIENT_SECRET_FILE", path)];
+        vars.extend(
+            REQUIRED
+                .iter()
+                .filter(|(name, _)| *name != "OIDC_CLIENT_SECRET"),
+        );
+        assert_eq!(parse_only(&vars).unwrap().oidc.client_secret, "from a file");
+    }
+
+    #[test]
+    fn unsafe_settings_are_refused() {
+        for vars in [
+            &[("SECRET_KEY", "short")][..],
+            &[("OIDC_GROUPS_POINTER", "groups")],
+            &[("OIDC_LIBRARIANS_GROUP", "library_users")],
+            &[("OIDC_SCOPES", "profile")],
+            &[("GUTENBERG_MIRROR", "https://www.gutenberg.org/")],
+            &[("S3_BUCKET", "a"), ("DOWNLOAD_LINK_SECS", "301")],
+            &[
+                ("S3_BUCKET", "a"),
+                ("AWS_ENDPOINT_URL", "https://library.example.com:9000"),
+            ],
+            &[("BACKUP_BUCKET", "a")],
+            &[("TRUSTED_PROXIES", "10.0.0.0/33")],
+        ] {
+            assert!(
+                parse(&[&[DATABASE_URL], vars].concat()).is_err(),
+                "{vars:?}"
+            );
+        }
     }
 
     #[test]
@@ -502,7 +1011,11 @@ mod tests {
         assert_eq!(config.log_format, LogFormat::Text);
         assert_eq!(config.security_txt, None);
         assert!(config.sentry.dsn.is_none());
-        assert_eq!(config.bucket, None);
+        assert_eq!(config.storage, None);
+        assert!(config.backup.is_none());
+        assert!(!config.reader_pairing);
+        assert_eq!(config.session_days, 14);
+        assert_eq!(config.acquisition, AcquisitionConfig::default());
     }
 
     #[test]
@@ -558,9 +1071,8 @@ mod tests {
             ("REQUEST_TIMEOUT_SECS", "0"),
             ("REQUEST_TIMEOUT_SECS", "soon"),
             ("LOG_FORMAT", ""),
-            ("LOAN_DAYS", "0"),
             ("SESSION_DAYS", "0"),
-            ("PICKUP_DAYS", "x"),
+            ("DEVICE_UNUSED_DAYS", "x"),
             ("SENTRY_TRACES_SAMPLE_RATE", "1.1"),
             ("SENTRY_TRACES_SAMPLE_RATE", "-0.1"),
             ("SENTRY_TRACES_SAMPLE_RATE", "NaN"),

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Add a book{% endblock %}
+{% block at_add %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Add a book</h1>
+{% call f::summary(errors) %}{% endcall %}
+<form method="post" action="/lookups">
+{% call f::hidden(shell) %}{% endcall %}
+<input type="hidden" name="work" value="{{ values.get("work") }}">
+<div class="field">
+  <label for="q">ISBN, another number, or the title</label>
+  <p class="hint" id="q-hint">Scan the barcode on the back, or type a number. Without one, enter the title.</p>
+  {% call f::error(errors, "q") %}{% endcall %}
+  <input id="q" name="q" value="{{ values.get("q") }}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" {% if errors.is_empty() %}autofocus{% else %}aria-invalid="true"{% endif %} required aria-describedby="q-hint q-error">
+</div>
+<div class="field"><label for="by">What this is</label>
+<select id="by" name="by"><option value="">Recognize it</option>{% for (key, label) in crate::sources::SCHEMES %}<option value="{{ key }}"{% if values.get("by") == *key %} selected{% endif %}>{{ label }}</option>{% endfor %}<option value="title"{% if values.get("by") == "title" %} selected{% endif %}>Title</option></select></div>
+<fieldset><legend>If you enter a title</legend>
+{% call f::text(errors, "creator", "Author or other creator", "", values.get("creator"), false) %}{% endcall %}
+{% call f::code(errors, "language", "Language", "A three-letter code, such as eng.", values.get("language"), false) %}{% endcall %}
+</fieldset>
+<button>Look it up</button>
+</form>
+<h2>Without looking it up</h2>
+<ul>
+<li><a href="/works/new{% if values.has("work") %}?work={{ values.get("work") }}{% endif %}">Create manually</a></li>
+<li><a href="/uploads/new?purpose=rdf">Import RDF</a></li>
+<li><a href="/works/new?digital=1{% if values.has("work") %}&amp;work={{ values.get("work") }}{% endif %}">Add file</a>, after describing the digital edition</li>
+<li><a href="/inventory/batch">Add many copies from a spreadsheet</a></li>
+</ul>
+{% endblock %}

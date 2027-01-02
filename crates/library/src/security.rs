@@ -18,8 +18,8 @@ const POLICY: &str =
 /// them by setting its own.
 ///
 /// Call this after Sentry is initialised, or policy violations won't be reported.
-pub fn add_headers<B>() -> impl Fn(Response<B>) -> Response<B> + Clone {
-    let defaults: Arc<[_]> = default_headers().into();
+pub fn add_headers<B>(hsts_subdomains: bool) -> impl Fn(Response<B>) -> Response<B> + Clone {
+    let defaults: Arc<[_]> = default_headers(hsts_subdomains).into();
     move |mut response| {
         for (name, value) in defaults.iter() {
             response
@@ -56,7 +56,7 @@ pub fn content_security_policy(directives: &str) -> anyhow::Result<HeaderValue> 
     policy.parse().context("invalid Content Security Policy")
 }
 
-fn default_headers() -> Vec<(HeaderName, HeaderValue)> {
+fn default_headers(hsts_subdomains: bool) -> Vec<(HeaderName, HeaderValue)> {
     let mut headers = vec![
         (
             header::CONTENT_SECURITY_POLICY,
@@ -68,7 +68,10 @@ fn default_headers() -> Vec<(HeaderName, HeaderValue)> {
             HeaderValue::from_static("nosniff"),
         ),
         // Responses can be private, so a handler has to opt in to caching.
-        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        (
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-cache"),
+        ),
         // Stops other sites from embedding responses. Requests allowed by CORS still work.
         (
             HeaderName::from_static("cross-origin-resource-policy"),
@@ -78,7 +81,11 @@ fn default_headers() -> Vec<(HeaderName, HeaderValue)> {
         // `includeSubDomains` unless every subdomain supports HTTPS.
         (
             header::STRICT_TRANSPORT_SECURITY,
-            HeaderValue::from_static("max-age=31536000"),
+            HeaderValue::from_static(if hsts_subdomains {
+                "max-age=31536000; includeSubDomains"
+            } else {
+                "max-age=31536000"
+            }),
         ),
         // The rest only affect HTML pages. This one cuts off pages on other sites that opened ours,
         // but still allows sign-in and payment popups that ours open.
@@ -86,10 +93,11 @@ fn default_headers() -> Vec<(HeaderName, HeaderValue)> {
             HeaderName::from_static("cross-origin-opener-policy"),
             HeaderValue::from_static("same-origin-allow-popups"),
         ),
-        // Tells other sites which origin a visitor came from, but not the path or query string.
+        // Tells other sites nothing. With `no-referrer`, browsers would send `Origin: null` with the
+        // library's own forms.
         (
             header::REFERRER_POLICY,
-            HeaderValue::from_static("strict-origin-when-cross-origin"),
+            HeaderValue::from_static("same-origin"),
         ),
         // Turns these features off for the page and any frames in it.
         (
@@ -142,7 +150,7 @@ mod tests {
         let cache = HeaderValue::from_static("max-age=60");
         response.headers_mut().insert(header::CACHE_CONTROL, cache);
 
-        let response = add_headers()(response);
+        let response = add_headers(false)(response);
         let values: Vec<_> = response
             .headers()
             .get_all(header::CACHE_CONTROL)
@@ -182,7 +190,7 @@ mod tests {
         let reporting = format!("report-uri {url}; report-to csp-endpoint");
 
         with_client(Some(client), || {
-            let add_headers = add_headers();
+            let add_headers = add_headers(false);
             let response = add_headers(Response::new(()));
             let policy = &response.headers()[header::CONTENT_SECURITY_POLICY];
             assert_eq!(policy, &format!("{POLICY}; {reporting}"));

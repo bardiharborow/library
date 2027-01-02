@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}Stocktakes{% endblock %}
+{% block at_inventory %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Stocktakes</h1>
+{% call f::summary(errors) %}{% endcall %}
+<p>A stocktake compares what is on a shelf, or in a whole room, with what should be there. Nothing changes until you confirm it at the end.</p>
+<form method="post" action="/stocktakes">{% call f::hidden(shell) %}{% endcall %}<div class="field"><label for="location">Where</label>{% call f::error(errors, "location") %}{% endcall %}<select id="location" name="location" required>{% for l in locations %}<option value="{{ l.id }}">{{ l.path }} ({{ l.copies }})</option>{% endfor %}</select></div><button>Start</button></form>
+{% if !stocktakes.is_empty() %}<h2>So far</h2><ul class="works">{% for s in stocktakes %}<li><a href="/stocktakes/{{ s.id }}" dir="auto">{{ s.location }}</a> <span>{{ s.opened_at|moment }}, {{ s.state }}, {{ s.scans }} scanned of {{ s.expected }}</span></li>{% endfor %}</ul>{% endif %}
+{% endblock %}

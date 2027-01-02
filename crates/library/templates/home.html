@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% import "art.html" as a %}
+{% import "names.html" as n %}
+{% block title %}Home{% endblock %}
+{% block main %}
+<div class="top"><h1>What would you like to read?</h1></div>
+<search>
+<form action="/search">
+  <div class="field">
+    <label for="q">Title, name, subject or number</label>
+    <div class="inline"><input id="q" name="q" type="search" autocomplete="off" autocapitalize="none" spellcheck="false"><button>Search</button></div>
+  </div>
+</form>
+</search>
+<p class="actions"><a class="button quiet" href="/search?available=digital">Available digitally{% if digital > 0 %} ({{ digital }}){% endif %}</a> <a class="button quiet" href="/search?sort=title">All books ({{ total }})</a></p>
+{% if recent.is_empty() %}
+<p class="notice">The library has no books yet.{% if shell.librarian() %} <a href="/add">Add the first one</a>.{% endif %}</p>
+{% else %}
+<h2>Recently added</h2>
+<ul class="shelf">{% for h in recent %}{% call a::hit(h, shell.librarian()) %}{% endcall %}{% endfor %}</ul>
+<p><a href="/search?sort=added">More recently added books</a></p>
+{% endif %}
+<div class="columns">
+{% if !collections.is_empty() || shell.librarian() %}<section aria-labelledby="collections"><h2 id="collections">Collections</h2>
+<ul class="tags">{% for c in collections %}<li><a href="/search?collection={{ c.id }}" dir="auto">{{ c.name }}</a> <small>{{ c.works }}{% if c.librarians_only %}, librarians only{% endif %}</small></li>{% endfor %}</ul>
+{% if shell.librarian() %}<p><a href="/collections">Manage collections</a></p>{% endif %}</section>{% endif %}
+{% if !authors.is_empty() %}<section aria-labelledby="authors"><h2 id="authors">People</h2>{% call n::names(authors, "creator") %}{% endcall %}<p><a href="/browse/authors">All people and organizations</a></p></section>{% endif %}
+{% if !subjects.is_empty() %}<section aria-labelledby="subjects"><h2 id="subjects">Subjects</h2>{% call n::names(subjects, "subject") %}{% endcall %}<p><a href="/browse/subjects">All subjects</a></p></section>{% endif %}
+</div>
+{% endblock %}

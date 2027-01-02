@@ -10,7 +10,7 @@ staticClients:
   - id: library
     name: Library
     secret: library-secret
-    redirectURIs: [http://localhost:3000/auth/callback]
+    redirectURIs: [http://localhost:3000/oidc/callback]
 enablePasswordDB: true
 # The password of both is "password".
 staticPasswords:
@@ -19,9 +19,10 @@ staticPasswords:
     username: librarian
     name: Libby Librarian
     userID: "1"
-    groups: [librarian]
+    groups: [library_users, library_librarians]
   - email: member@example.com
     hash: "$2y$10$dCL1Q.WMeSjIiwzFOi5WGOszj0yWAChY0maj91llrS1a0qop4N1ku"
     username: member
     name: Max Member
     userID: "2"
+    groups: [library_users]

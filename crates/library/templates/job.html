@@ -1,18 +1,14 @@
 {% extends "base.html" %}
-{% block head %}{% if running %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
-{% block title %}{{ heading }}{% endblock %}
+{% import "forms.html" as f %}
+{% block title %}Job: {{ job.kind }}{% endblock %}
+{% block at_imports %}aria-current="page"{% endblock %}
 {% block main %}
-<h1>{{ heading }}</h1>
-{% if running %}<p role="status">Working on it. This page updates by itself.</p>{% endif %}
-{% if !error.is_empty() %}<p class="error" role="alert">This failed: {{ error }}</p>{% endif %}
-{% if let Some(r) = import %}
-<p>Added {{ r.added.len() }}. Skipped {{ r.duplicates.len() }} already here{% if r.untitled > 0 %} and {{ r.untitled }} without a title{% endif %}.</p>
-{% if !r.duplicates.is_empty() %}<details><summary>Skipped records</summary><ul>{% for title in r.duplicates %}<li>{{ title }}</li>{% endfor %}</ul></details>{% endif %}
-<p><a href="/">See the newest additions</a></p>
-{% endif %}
-{% if let Some(r) = scan %}
-<p>Found {{ r.added }} new, {{ r.changed }} changed and {{ r.missing }} missing files.</p>
-{% if !r.unreadable.is_empty() %}<p>The metadata in these files couldn’t be read:</p><ul>{% for key in r.unreadable %}<li>{{ key }}</li>{% endfor %}</ul>{% endif %}
-<p><a href="/files">Review files without a match</a></p>
-{% endif %}
+{% let ended = job.state == "done" || job.state == "partial" || job.state == "failed" %}
+<h1>{% if job.kind == "dry_run" %}What would happen{% else %}Job: {{ job.kind }}{% endif %}</h1>
+<div id="live"{% if !ended %} data-live="/jobs/{{ job.id }}"{% endif %}><p role="status">{{ crate::routes::imports::job_state(job.state) }}.{% if !job.reason.is_empty() %} {{ job.reason }}{% endif %}{% if !ended %} <a href="/jobs/{{ job.id }}">Look again</a>{% endif %}</p></div>
+{% if job.state == "failed" || job.state == "retry_wait" %}<form method="post" action="/jobs/{{ job.id }}/retry">{% call f::hidden(shell) %}{% endcall %}<button>Try again now</button></form>{% endif %}
+{% if job.kind == "dry_run" && ended %}
+<p>Nothing was changed or fetched. {{ bytes|size }} would be fetched, as far as the sources say how large their files are.</p>
+<div class="table" tabindex="0" role="region" aria-labelledby="plan"><table><caption id="plan">{{ planned.len() }} works without a file</caption><thead><tr><th scope="col">Work</th><th scope="col">Decision</th><th scope="col">Size</th></tr></thead><tbody>{% for p in planned %}<tr><th scope="row"><a href="/works/{{ p.work }}/acquisition" dir="auto">{{ p.title }}</a></th><td>{{ p.decision }}</td><td>{% if p.bytes > 0 %}{{ p.bytes|size }}{% endif %}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<p class="hint">Job <code>{{ job.id }}</code>, attempt {{ job.attempts }}. Logs have it as <code>{{ job.correlation_id }}</code>.</p>
 {% endblock %}

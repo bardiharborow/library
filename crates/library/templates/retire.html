@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}Retire {{ title }}{% endblock %}
+{% block main %}
+<h1>Retire <bdi dir="auto">{{ title }}</bdi></h1>
+{% call f::summary(errors) %}{% endcall %}
+<p>Members won’t find it any more. The record and its history stay, and undoing this brings it back.</p>
+<form method="post" action="/graph/{{ entity.id }}/retire">{% call f::hidden(shell) %}{% endcall %}<input type="hidden" name="revision" value="{{ entity.revision }}">
+{% call f::text(errors, "explanation", "Reason", "", "", true) %}{% endcall %}
+<button class="danger">Retire</button> <a href="/id/{{ entity.id }}">Cancel</a></form>
+{% endblock %}

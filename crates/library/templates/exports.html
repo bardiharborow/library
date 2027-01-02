@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}Exports{% endblock %}
+{% block at_imports %}aria-current="page"{% endblock %}
+{% block main %}
+<h1>Exports</h1>
+<form method="post" action="/exports">{% call f::hidden(shell) %}{% endcall %}<fieldset class="options"><legend>What to export</legend>{% for (kind, label, _, _) in exports::KINDS %}<label><input type="radio" name="kind" value="{{ kind }}" required> {{ label }}</label>{% endfor %}</fieldset><button>Export</button></form>
+{% if !exports.is_empty() %}<h2>Yours</h2><ul class="works">{% for e in exports %}<li>{% if e.is_ready() %}<a href="/exports/{{ e.id }}/file" download>{{ e.file_name }}</a>{% else %}<span>{{ e.file_name }}</span>{% endif %} <span>{{ e.state_label() }}{% if let Some(size) = e.size %}, {{ size|size }}{% endif %}. Asked for {{ e.created_at|moment }}, kept until {{ e.expires_at|moment }}.</span></li>{% endfor %}</ul>{% endif %}
+{% endblock %}

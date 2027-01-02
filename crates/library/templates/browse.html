@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block main %}
+<h1>{{ title }}</h1>
+<search><form action="/browse/{{ kind }}"><div class="field"><label for="q">Part of the name</label><div class="inline"><input id="q" name="q" type="search" value="{{ text }}" autocomplete="off"><button>Show</button></div></div></form></search>
+{% if entries.is_empty() %}<p>{% if text.is_empty() %}There is nothing here yet.{% else %}No name has “{{ text }}” in it. <a href="/browse/{{ kind }}">Show all</a>{% endif %}</p>{% endif %}
+<ul class="works">{% for e in entries %}<li><a href="/search?{{ filter }}={{ e.id }}" dir="auto"{% if !e.language.is_empty() %} lang="{{ e.language }}"{% endif %}>{{ e.name }}</a> <span>{{ e.works }} book{{ e.works|pluralize }}</span></li>{% endfor %}</ul>
+{% if let Some(next) = next %}<nav class="pages" aria-label="Pages"><a class="button quiet" href="/browse/{{ kind }}?{{ next }}">Next page</a></nav>{% endif %}
+{% endblock %}

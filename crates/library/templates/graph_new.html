@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}New resource{% endblock %}
+{% block main %}
+<h1>New resource</h1>
+<p>For hubs, names and anything else that forms don’t offer. <a href="/add">Books are added here</a>.</p>
+{% call f::summary(errors) %}{% endcall %}
+<form method="post" action="/graph/new">{% call f::hidden(shell) %}{% endcall %}
+<div class="field"><label for="kind">Kind</label><select id="kind" name="kind">{% for (k, _) in KINDS %}<option value="{{ k.key() }}"{% if kind == k.key() %} selected{% endif %}>{{ k.label() }}</option>{% endfor %}</select></div>
+{% call f::code(errors, "class", "Class", "Such as bf:Organization. Look it up in the vocabulary.", class, false) %}{% endcall %}
+{% call f::text(errors, "name", "Name", "", name, true) %}{% endcall %}
+<button>Create</button></form>
+{% endblock %}

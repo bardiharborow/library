@@ -1,0 +1,11 @@
+DROP TABLE movements;
+DROP TABLE stocktake_scans;
+DROP TABLE stocktake_expected;
+DROP TABLE stocktakes;
+DROP SEQUENCE barcode_numbers;
+ALTER TABLE copies DROP CONSTRAINT copies_barcode_fkey;
+DROP TABLE barcodes;
+DROP TABLE copies;
+DROP FUNCTION location_path(text);
+DROP TABLE locations;
+DROP FUNCTION refuse_location_cycle();

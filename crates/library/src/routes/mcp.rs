@@ -21,20 +21,23 @@ use rmcp::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
-use super::{account, browse};
 use crate::{
     AppError, AppState,
     auth::User,
     catalogue::{
-        Contributor, Series,
+        Series,
         record::{CARRIERS, CONTENTS, label},
-        store::{self, Filter, PAGE_SIZE},
+        search::{self, Query, Scope},
+        view,
     },
+    dates,
     db::{Connection, Deadline},
     extract::Complete,
 };
+
+/// Works in one answer
+const PAGE: i64 = 24;
 
 pub fn router(state: &AppState) -> Router<AppState> {
     let tools = Tools {
@@ -44,7 +47,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         // Any instance of the app can answer any request.
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        // Protects servers that trust whoever can reach them. This one wants a password.
+        // Protects servers that trust whoever can reach them. This one wants a token.
         .disable_allowed_hosts()
         // Refuses all browsers, because no website needs this.
         .enforce_origin_validation();
@@ -59,11 +62,11 @@ pub fn router(state: &AppState) -> Router<AppState> {
     )
 }
 
-/// Tells apps that the password goes in a bearer token.
+/// Tells apps that they need an access token.
 pub async fn explain_sign_in(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     if response.status() == StatusCode::UNAUTHORIZED {
-        let scheme = HeaderValue::from_static("Bearer realm=\"Library\"");
+        let scheme = HeaderValue::from_static("Bearer realm=\"Library\", scope=\"mcp.read\"");
         response
             .headers_mut()
             .insert(header::WWW_AUTHENTICATE, scheme);
@@ -75,39 +78,41 @@ pub async fn explain_sign_in(request: Request, next: Next) -> Response {
 
 #[derive(Deserialize, JsonSchema)]
 struct Search {
-    /// Words from the title, people, subjects, publisher, series or summary, or an ISBN. All words
-    /// have to match. Supports "quoted phrases", `or`, and `-` to exclude a word. Leave it out to
-    /// list the newest additions.
+    /// Words from the title, people, subjects, series or summary, or an identifier such as an ISBN.
+    /// All words have to match. Leave it out to list the newest additions.
     #[serde(default)]
     query: String,
-    /// Starts at 1, which is the default.
-    page: Option<i64>,
+    /// The `next` of the previous answer, with the same query
+    #[serde(default)]
+    cursor: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct WorkId {
     /// The work's `id` from another tool
-    id: Uuid,
+    id: String,
 }
 
 #[derive(Serialize, JsonSchema)]
 struct Results {
-    /// How many works match, on all pages
+    /// How many works match in all
     total: i64,
-    page: i64,
-    /// The next page, if there is one
+    /// The cursor of the next ones, if there are more
     #[serde(skip_serializing_if = "Option::is_none")]
-    next_page: Option<i64>,
+    next: Option<String>,
     works: Vec<Found>,
 }
 
 #[derive(Serialize, JsonSchema)]
 struct Found {
-    id: Uuid,
+    id: String,
     title: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     subtitle: String,
-    contributors: Vec<Person>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    creators: String,
+    /// Such as `1813–2003 · 2 on the shelf · Download: EPUB`
+    summary: String,
     /// The work's page on the library's website
     url: String,
 }
@@ -121,7 +126,7 @@ struct Person {
 
 #[derive(Serialize, JsonSchema)]
 struct Work {
-    id: Uuid,
+    id: String,
     title: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     subtitle: String,
@@ -167,7 +172,7 @@ struct Related {
     title: String,
     /// For `get_work`, if the library has it
     #[serde(skip_serializing_if = "Option::is_none")]
-    work_id: Option<Uuid>,
+    work_id: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -224,14 +229,11 @@ struct Identifier {
 #[derive(Serialize, JsonSchema)]
 struct Copy {
     #[serde(skip_serializing_if = "String::is_empty")]
-    call_number: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    shelf_mark: String,
+    /// Where it is, from the building to the shelf
     location: String,
-    /// Such as available, or when it is due back
-    availability: String,
-    /// Only for librarians
-    #[serde(skip_serializing_if = "Option::is_none")]
-    barcode: Option<String>,
+    /// Such as “On the shelf” or “Missing”
+    state: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -241,32 +243,6 @@ struct File {
     size: String,
     /// Opens in a browser where the user is signed in
     url: String,
-}
-
-#[derive(Serialize, JsonSchema)]
-struct Account {
-    loans: Vec<Loan>,
-    holds: Vec<Hold>,
-}
-
-#[derive(Serialize, JsonSchema)]
-struct Loan {
-    /// For `get_work`
-    work_id: Uuid,
-    title: String,
-    /// Such as 2027-01-31
-    due: String,
-    late: bool,
-}
-
-#[derive(Serialize, JsonSchema)]
-struct Hold {
-    /// For `get_work`
-    work_id: Uuid,
-    title: String,
-    /// When a copy is ready, the last day to pick it up
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pickup_by: Option<String>,
 }
 
 #[derive(Clone)]
@@ -298,20 +274,7 @@ impl Tools {
         Extension(request): Extension<Parts>,
         Parameters(WorkId { id }): Parameters<WorkId>,
     ) -> Result<Json<Work>, String> {
-        self.work(&request, id).await.map(Json).map_err(tell)
-    }
-
-    /// Lists what the user has on loan and on hold.
-    #[tool(annotations(
-        title = "List loans and holds",
-        read_only_hint = true,
-        open_world_hint = false
-    ))]
-    async fn list_my_loans_and_holds(
-        &self,
-        Extension(request): Extension<Parts>,
-    ) -> Result<Json<Account>, String> {
-        self.account(&request).await.map(Json).map_err(tell)
+        self.work(&request, &id).await.map(Json).map_err(tell)
     }
 }
 
@@ -326,8 +289,7 @@ impl ServerHandler for Tools {
             .with_server_info(Implementation::new("library", env!("CARGO_PKG_VERSION")))
             .with_instructions(
                 "The catalogue of a library with physical and digital books. A work has editions, \
-                 which have copies to borrow or files to download. This can't change anything: \
-                 to place a hold or renew a loan, the user has to go to the website.",
+                 which have copies on shelves or files to download. This can't change anything.",
             )
     }
 }
@@ -356,12 +318,12 @@ fn numbered(series: Series) -> String {
     }
 }
 
-fn people(contributors: &[Contributor]) -> Vec<Person> {
-    contributors
-        .iter()
-        .map(|contributor| Person {
-            name: contributor.display_name().to_owned(),
-            role: contributor.role_label().to_owned(),
+fn people(people: Vec<view::Person>) -> Vec<Person> {
+    people
+        .into_iter()
+        .map(|person| Person {
+            name: person.name,
+            role: person.role,
         })
         .collect()
 }
@@ -378,118 +340,105 @@ impl Tools {
         Ok((user, deadline.connection(&self.state).await?))
     }
 
-    fn link(&self, path: &str) -> String {
-        format!("{}{path}", self.state.config.public_url)
-    }
-
     async fn search(&self, request: &Parts, search: &Search) -> Result<Results, AppError> {
-        let (_, mut conn) = self.open(request).await?;
-        let query = search.query.trim();
-        let filter = if query.is_empty() {
-            Filter::All
-        } else {
-            Filter::Search(query.to_owned())
+        let (user, mut conn) = self.open(request).await?;
+        let mut query = Query {
+            text: search.query.trim().to_owned(),
+            ..Query::default()
         };
-        let page = search.page.unwrap_or(1).max(1);
-        let found = store::list(&mut conn, &filter, page).await?;
+        query.cursor.clone_from(&search.cursor);
+        if query.text.is_empty() {
+            query.sort = Some(search::Sort::Added);
+        }
+        let scope = Scope {
+            librarian: user.librarian,
+            digital: false,
+            size: PAGE,
+            facets: false,
+        };
+        let found = search::search(&mut conn, &query, scope).await?;
+        let works = found.hits.into_iter().map(|hit| Found {
+            url: format!("{}/id/{}", self.state.origin(), hit.work_id),
+            summary: hit.summary(),
+            id: hit.work_id,
+            title: hit.title,
+            subtitle: hit.subtitle,
+            creators: hit.creators,
+        });
         Ok(Results {
             total: found.total,
-            page,
-            next_page: (page.saturating_mul(PAGE_SIZE) < found.total).then(|| page + 1),
-            works: found
-                .works
-                .into_iter()
-                .map(|work| Found {
-                    id: work.id,
-                    contributors: people(&work.contributors),
-                    title: work.title,
-                    subtitle: work.subtitle,
-                    url: self.link(&format!("works/{}", work.id)),
-                })
-                .collect(),
+            next: found.next,
+            works: works.collect(),
         })
     }
 
-    async fn work(&self, request: &Parts, id: Uuid) -> Result<Work, AppError> {
+    async fn work(&self, request: &Parts, id: &str) -> Result<Work, AppError> {
         let (user, mut conn) = self.open(request).await?;
-        let stored = browse::editions(&mut conn, id).await?;
-        let record = stored.first().ok_or(AppError::NotFound)?.record.clone();
-        let ids: Vec<Uuid> = stored.iter().map(|stored| stored.instance_id).collect();
-        let mut copies = browse::copies(&mut conn, &ids, user).await?;
-        let mut files = browse::digital(&mut conn, &ids).await?;
-        let related_works = browse::related(&mut conn, id, &record)
-            .await?
-            .into_iter()
-            .map(|related| Related {
-                relationship: related.label.to_owned(),
-                title: related.title,
-                work_id: related.work,
-            })
-            .collect();
-        let editions = stored
-            .into_iter()
-            .map(|stored| Edition {
-                copies: copies
-                    .remove(&stored.instance_id)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|copy| Copy {
-                        call_number: copy.item.call_number,
-                        location: copy.item.location,
-                        availability: copy.availability,
-                        barcode: user.librarian.then_some(copy.item.barcode),
-                    })
-                    .collect(),
-                files: files
-                    .remove(&stored.instance_id)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|file| File {
-                        format: file.format,
-                        size: file.size,
-                        url: self.link(&format!("files/{}", file.id)),
-                    })
-                    .collect(),
-                contributors: people(&stored.record.edition_contributors),
-                title: stored.record.edition_title,
-                subtitle: stored.record.edition_subtitle,
-                edition: stored.record.edition,
-                responsibility: stored.record.responsibility,
-                publisher: stored.record.publisher,
-                place: stored.record.place,
-                published: stored.record.published,
-                extent: stored.record.extent,
-                copyright: stored.record.copyright,
-                carriers: labels(CARRIERS, &stored.record.carriers),
-                series: stored.record.series.into_iter().map(numbered).collect(),
-                identifiers: stored
-                    .record
-                    .identifiers
-                    .into_iter()
-                    .filter(|identifier| !identifier.invalid)
-                    .map(|identifier| Identifier {
-                        scheme: identifier.scheme,
-                        value: identifier.value,
-                        note: identifier.qualifier,
-                    })
-                    .collect(),
-            })
-            .collect();
-        let title = record.full_title();
-        let (genres, subjects): (Vec<_>, Vec<_>) =
-            record.subjects.into_iter().partition(|s| s.kind == "genre");
+        let work = view::work(&mut conn, &self.state.config.public_url, id, user.librarian).await?;
+        let origin = self.state.origin();
+        let editions = work.editions.into_iter().map(|edition| Edition {
+            copies: edition
+                .copies
+                .into_iter()
+                .map(|copy| Copy {
+                    state: copy.state_label().to_owned(),
+                    shelf_mark: copy.shelf_mark,
+                    location: copy.location,
+                })
+                .collect(),
+            files: edition
+                .files
+                .into_iter()
+                .filter(|file| file.state == "active")
+                .map(|file| File {
+                    format: search::format_label(&file.media_type).to_owned(),
+                    size: dates::size(file.size),
+                    url: format!("{origin}/files/{}", file.id),
+                })
+                .collect(),
+            contributors: people(edition.people),
+            title: edition.record.edition_title,
+            subtitle: edition.record.edition_subtitle,
+            edition: edition.record.edition,
+            responsibility: edition.record.responsibility,
+            publisher: edition.record.publisher,
+            place: edition.record.place,
+            published: edition.record.published,
+            extent: edition.record.extent,
+            copyright: edition.record.copyright,
+            carriers: labels(CARRIERS, &edition.record.carriers),
+            series: edition.record.series.into_iter().map(numbered).collect(),
+            identifiers: edition
+                .record
+                .identifiers
+                .into_iter()
+                .filter(|identifier| !identifier.invalid)
+                .map(|identifier| Identifier {
+                    scheme: identifier.scheme,
+                    value: identifier.value,
+                    note: identifier.qualifier,
+                })
+                .collect(),
+        });
+        let editions = editions.collect();
+        let record = work.record;
+        let (genres, subjects): (Vec<_>, Vec<_>) = record
+            .subjects
+            .iter()
+            .cloned()
+            .partition(|subject| subject.kind == "genre");
         Ok(Work {
-            id,
-            contributors: people(&record.contributors),
-            title,
+            id: id.to_owned(),
+            contributors: people(work.people),
+            title: record.full_title(),
             subtitle: record.subtitle,
             original_title: record.hub,
             variant_titles: record.variant_titles,
             languages: record.languages,
             content: labels(CONTENTS, &record.contents),
             summary: record.summary,
-            subjects: subjects.into_iter().map(|s| s.term).collect(),
-            genres: genres.into_iter().map(|s| s.term).collect(),
+            subjects: subjects.into_iter().map(|subject| subject.term).collect(),
+            genres: genres.into_iter().map(|subject| subject.term).collect(),
             classifications: record
                 .classifications
                 .into_iter()
@@ -498,34 +447,18 @@ impl Tools {
                     scheme: classification.scheme,
                 })
                 .collect(),
-            related_works,
-            url: self.link(&format!("works/{id}")),
+            related_works: work
+                .related
+                .into_iter()
+                .chain(work.versions)
+                .map(|related| Related {
+                    relationship: related.label.to_owned(),
+                    title: related.title,
+                    work_id: related.id,
+                })
+                .collect(),
+            url: format!("{origin}/id/{id}"),
             editions,
-        })
-    }
-
-    async fn account(&self, request: &Parts) -> Result<Account, AppError> {
-        let (user, mut conn) = self.open(request).await?;
-        let loans = account::loans(&mut conn, &self.state.config, user).await?;
-        let holds = account::holds(&mut conn, user).await?;
-        Ok(Account {
-            loans: loans
-                .into_iter()
-                .map(|loan| Loan {
-                    work_id: loan.work,
-                    title: loan.title,
-                    due: loan.due.to_string(),
-                    late: loan.late,
-                })
-                .collect(),
-            holds: holds
-                .into_iter()
-                .map(|hold| Hold {
-                    work_id: hold.work,
-                    title: hold.title,
-                    pickup_by: hold.pickup_by.map(|date| date.to_string()),
-                })
-                .collect(),
         })
     }
 }

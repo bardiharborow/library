@@ -10,11 +10,12 @@ spec:
   progressDeadlineSeconds: {{ add (int .Values.startupTimeoutSeconds) 300 }}
   selector:
     matchLabels:
-      {{- include "app.selectorLabels" . | nindent 6 }}
+      {{- include "app.partLabels" (dict "root" . "part" "web") | nindent 6 }}
   template:
     metadata:
       labels:
         {{- include "app.labels" . | nindent 8 }}
+        app.kubernetes.io/component: web
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -25,43 +26,20 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
-      {{- with .Values.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "app.placement" . | nindent 6 }}
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 65532
-        runAsGroup: 65532
-        seccompProfile:
-          type: RuntimeDefault
+        {{- include "app.podSecurity" . | nindent 8 }}
       containers:
         - name: app
-          image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" (.Values.image.tag | default .Chart.AppVersion) }}"
+          image: "{{ required "image.repository is required" .Values.image.repository }}:{{ include "app.tag" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
+            {{- include "app.containerSecurity" . | nindent 12 }}
           envFrom:
             - secretRef:
                 name: {{ required "existingSecret is required" .Values.existingSecret | quote }}
-          {{- with .Values.env }}
           env:
-            {{- range $name, $value := . }}
-            {{- /* A setting left blank in a values file is null, which means unset. */}}
-            {{- if not (kindIs "invalid" $value) }}
-            - name: {{ $name }}
-              {{- /* Helm reads numbers as floats, and `quote` alone would write 1e+06. */}}
-              value: {{ kindIs "string" $value | ternary $value (toJson $value) | quote }}
-            {{- end }}
-            {{- end }}
-          {{- end }}
+            {{- include "app.env" . | nindent 12 }}
           ports:
             - name: http
               containerPort: 3000
@@ -94,11 +72,16 @@ spec:
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- with .Values.volumeMounts }}
           volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- with .Values.volumeMounts }}
             {{- toYaml . | nindent 12 }}
-          {{- end }}
-      {{- with .Values.volumes }}
+            {{- end }}
       volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        {{- with .Values.volumes }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- end }}

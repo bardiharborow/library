@@ -1,49 +1,48 @@
 {% extends "base.html" %}
-{% block title %}{% if errors > 0 %}Error: {% endif %}{{ heading }}{% endblock %}
+{% import "forms.html" as f %}
+{% block title %}{% if !errors.is_empty() %}Error: {% endif %}{{ form.heading() }}{% if !form.work_title.is_empty() %}: {{ form.work_title }}{% endif %}{% endblock %}
 {% block main %}
-<h1>{{ heading }}</h1>
-{% if errors > 0 %}
-<div class="error" role="alert"><p>Nothing was saved yet. Correct these fields first:</p>
-<ul>{% for (_, inputs) in groups %}{% for i in inputs %}{% if !i.error.is_empty() %}<li><a href="#{{ i.field.key() }}">{{ i.field.label() }}</a></li>{% endif %}{% endfor %}{% endfor %}</ul></div>
+<h1>{{ form.heading() }}{% if !form.work_title.is_empty() %}: <bdi dir="auto">{{ form.work_title }}</bdi>{% endif %}</h1>
+{% call f::summary(errors) %}{% endcall %}
+{% if !checked.is_empty() %}<p class="notice" role="status">{{ checked }}</p>{% endif %}
+{% if !form.sources.is_empty() %}<p>Filled in from {{ form.sources.join(" and ") }}. Check everything before you save.</p>{% endif %}
+{% if !form.exists && form.work.is_empty() %}
+<form class="inline" action="/works/new">{% if !form.proposal.is_empty() %}<input type="hidden" name="proposal" value="{{ form.proposal }}">{% endif %}<label for="existing">If the library has the work already, enter its ID or address</label><input class="code" id="existing" name="work" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required><button class="quiet">Add an edition to it</button></form>
 {% endif %}
-<form method="post" action="{{ action }}">
-  {% for (legend, inputs) in groups %}
-  <fieldset>
-    <legend>{{ legend }}</legend>
-    {% for i in inputs %}
-    {% let key = i.field.key() %}
-    {% if !i.field.options().is_empty() %}
-    <fieldset class="options" id="{{ key }}">
-      <legend>{{ i.field.label() }}</legend>
-      {% if !i.error.is_empty() %}<p class="error">{{ i.error }}</p>{% endif %}
-      {% for (code, label) in i.field.options() %}<label><input type="checkbox" name="{{ key }}.{{ code }}" {% if i.has(code) %}checked{% endif %}> {{ label }}</label>
-      {% endfor %}
-      {% if !i.source.is_empty() %}<p class="hint">From: {{ i.source }}</p>{% endif %}
-    </fieldset>
-    {% else %}
-    <div class="field">
-      <label for="{{ key }}">{{ i.field.label() }}</label>
-      {% if !i.field.hint().is_empty() %}<p class="hint" id="{{ key }}-hint">{{ i.field.hint() }}</p>{% endif %}
-      {% if !i.error.is_empty() %}<p class="error" id="{{ key }}-error">{{ i.error }}</p>{% endif %}
-      {% if i.field.multiline() %}
-      <textarea id="{{ key }}" name="{{ key }}" rows="4" {% if !i.error.is_empty() %}aria-invalid="true"{% endif %} aria-describedby="{{ key }}-hint {{ key }}-error">
-{{ i.value }}</textarea>
-      {% else %}
-      <input id="{{ key }}" name="{{ key }}" value="{{ i.value }}" autocomplete="off" {% if key == "title" %}required{% endif %} {% if !i.error.is_empty() %}aria-invalid="true"{% endif %} aria-describedby="{{ key }}-hint {{ key }}-error">
-      {% endif %}
-      {% if !i.source.is_empty() %}<p class="hint">From: {{ i.source }}</p>{% endif %}
-    </div>
-    {% endif %}
-    {% endfor %}
-  </fieldset>
-  {% endfor %}
-  <button>Save</button>
+<form method="post" action="{% if form.exists %}/works/{{ form.work }}/edit{% else %}/works/new{% endif %}">
+{% call f::hidden(shell) %}{% endcall %}
+<input type="hidden" name="proposal" value="{{ form.proposal }}">
+{% for source in form.sources %}<input type="hidden" name="source" value="{{ source }}">{% endfor %}
+{% if !form.exists %}<input type="hidden" name="work" value="{{ form.work }}">{% endif %}
+<input type="hidden" name="edition" value="{{ form.edition }}">
+{% for (id, revision) in form.expected %}<input type="hidden" name="revision-{{ id }}" value="{{ revision }}">{% endfor %}
+<p><button class="quiet" name="action" value="check">Check without saving</button></p>
+{% for group in form.groups() %}
+<details class="group"{% if self.is_open(group) %} open{% endif %}><summary><h2>{{ group.0 }}</h2></summary>
+{% for field in group.2 %}{% let key = field.key() %}{% let value = form.value(field) %}
+{% if !field.options().is_empty() %}
+<fieldset class="options" id="{{ key }}"><legend>{{ field.label() }}</legend>{% call f::error(errors, key) %}{% endcall %}
+{% for (code, label) in field.options() %}<label><input type="checkbox" name="{{ key }}" value="{{ code }}"{% if form.has_code(field, code) %} checked{% endif %}> {{ label }}</label>{% endfor %}</fieldset>
+{% else if field.multiline() %}{% call f::area(errors, key, field.label(), field.hint(), value, 3) %}{% endcall %}
+{% else %}{% call f::text(errors, key, field.label(), field.hint(), value, false) %}{% endcall %}{% endif %}
+{% endfor %}</details>
+{% endfor %}
+{% if let Some(copy) = form.copy %}
+<h2>What the library has</h2>
+<div class="options"><label><input type="checkbox" name="digital" value="1"{% if form.digital %} checked{% endif %}> This is a digital edition. Files can be added after saving.</label></div>
+<fieldset><legend>First copy</legend>
+<div class="options"><label><input type="checkbox" name="with_copy" value="1"{% if !copy.barcode.is_empty() %} checked{% endif %}> Add a printed copy too</label></div>
+{% call f::code(errors, "barcode", "Barcode", "From the library’s own label, not the ISBN. Leave it empty to get a new one.", copy.barcode, false) %}{% endcall %}
+<div class="field"><label for="location">Location</label>{% call f::error(errors, "location") %}{% endcall %}<select id="location" name="location"><option value="">Not on a shelf yet</option>{% for l in form.locations %}<option value="{{ l.id }}"{% if copy.location == l.id %} selected{% endif %}>{{ l.path }}</option>{% endfor %}</select></div>
+{% call f::text(errors, "shelfMark", "Shelf mark", "", copy.shelf_mark, false) %}{% endcall %}
+{% call f::text(errors, "condition", "Condition", "", copy.condition, false) %}{% endcall %}
+</fieldset>
+{% else %}
+<details><summary>Protect fields from other catalogues</summary>
+<p class="hint">Nobody else’s values are proposed or filled in for these. Fields that you empty are added by themselves.</p>
+<fieldset class="options"><legend>Protected fields</legend>{% for field in form.fields() %}<label><input type="checkbox" name="lock" value="{{ field.key() }}"{% if form.is_locked(field) %} checked{% endif %}> {{ field.label() }}</label>{% endfor %}</fieldset></details>
+{% call f::text(errors, "explanation", "What you changed and why", "Shown in the history.", form.explanation, false) %}{% endcall %}
+{% endif %}
+<p class="actions">{% if form.draft %}<button name="action" value="publish">Save and publish</button> <button class="quiet" name="action" value="draft">Save as a draft</button>{% else %}<button name="action" value="{% if form.exists %}draft{% else %}publish{% endif %}">Save</button>{% endif %} <a href="{% if form.work.is_empty() %}/add{% else %}/id/{{ form.work }}{% endif %}">Cancel</a></p>
 </form>
-{% if let Some(id) = instance %}
-<details>
-  <summary>Delete this edition</summary>
-  <p>This can’t be undone. If it is the work’s only edition, the work is deleted too. Copies must be deleted first. Holds are canceled. Digital files stay in the bucket, and wait for review under “Files”.</p>
-  <form method="post" action="/instances/{{ id }}/delete"><button class="danger">Delete</button></form>
-</details>
-{% endif %}
 {% endblock %}

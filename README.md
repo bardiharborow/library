@@ -34,7 +34,10 @@ password `password`. `all` runs the web server and the worker in one process.
 
 ## Install it
 
-You need a server with Docker and 16 GB of memory, a host name, and:
+You need a Kubernetes cluster, version 1.30 or later, with [Helm](https://helm.sh), a host name, and:
+
+- **A Gateway** that terminates HTTPS, or another proxy in front of the service.
+- **PostgreSQL**, set up [as below](#postgresql).
 
 - **An OpenID Connect provider**, such as Keycloak, Authentik or Entra ID, that can put people's groups
   into ID tokens.
@@ -43,7 +46,7 @@ You need a server with Docker and 16 GB of memory, a host name, and:
   doesn't.
 - **A second bucket for backups**, with another provider or at least in another account.
 
-The server's clock has to be right, because signed links depend on it.
+The nodes' clocks have to be right, because signed links depend on it.
 
 ### 1. Prepare the provider
 
@@ -61,80 +64,37 @@ Block public access to both, and turn on versioning. Make three pairs of keys:
 
 | For | Bucket | Permissions |
 | --- | --- | --- |
-| `s3_web_*` | books | `s3:GetObject`, `s3:GetObjectVersion`, `s3:PutObject` |
-| `s3_worker_*` | books | The same, and `s3:DeleteObjectVersion`, `s3:ListBucket`, `s3:ListBucketVersions` |
-| `backup_*` | backups | The same as the worker |
+| `AWS_*` in the Secret `library` | books | `s3:GetObject`, `s3:GetObjectVersion`, `s3:PutObject` |
+| `AWS_*` in the Secret `library-worker` | books | The same, and `s3:DeleteObjectVersion`, `s3:ListBucket`, `s3:ListBucketVersions` |
+| `BACKUP_*` in the Secret `library-worker` | backups | The same as the worker |
 
 Forms and links are signed with the first pair, so nobody who takes over the web server can delete a
 file for good. Don't add lifecycle rules that delete versions. The bucket needs no CORS settings.
 
 ### 3. Start it
 
-```sh
-cd deploy
-cp env.example .env                  # then edit it
-cp worker.env.example worker.env     # then edit it
-sudo ./setup.sh                      # makes secrets, and lists the ones that are missing
-sudoedit secrets/oidc_client_secret  # and so on
-sudo ./setup.sh                      # again, until nothing is missing
-sudo docker compose up -d --wait
-```
+The chart in `chart/` runs the web server, the worker and the processor. CI publishes it after the images,
+as `oci://ghcr.io/<owner>/<repository>/app`. Each version installs the images from the same commit.
 
-`LIBRARY_IMAGE` and `PROCESSOR_IMAGE` in `.env` are the two images of one release, by digest. CI shows
-them in the summary of each run on `main`. To build them yourself, which you have to on anything but
-ARM, run this in the top folder and use `library` and `library-processor`:
-
-```sh
-docker build -t library . && docker build -t library-processor --target processor .
-```
-
-**Keep a copy of `secrets/backup_key` somewhere else.** Nobody can read the backups without it, and it
-isn't in them. `secrets/secret_key` encrypts tokens in the database. If you lose it, everyone has to
-sign in again.
-
-These containers run:
-
-| Service | What it does | Can reach |
-| --- | --- | --- |
-| `proxy` | HTTPS, with a certificate that it gets by itself. Logs requests without their queries | `web`, internet |
-| `migrate` | Updates the database, then stops | `db` |
-| `web` | Pages, feeds and the API | `db`, internet |
-| `worker` | Lookups, imports, file checks, backups and nightly runs | `db`, `processor`, `clamav`, internet |
-| `processor` | Opens untrusted files with [EPUBCheck](https://www.w3.org/publishing/epubcheck/) and parsers. Has no secrets | Nothing |
-| `clamav` | Looks for malware. Takes some minutes to start, and files wait for it | Internet, for signatures |
-| `db` | PostgreSQL | Nothing |
-
-Only the proxy can be reached from outside. All but the database's and ClamAV's own folders are read-only,
-apart from `/tmp` and the certificates, and nothing runs as root.
-
-### 4. Check it
-
-1. `docker compose ps` shows everything as healthy.
-2. Sign in as a librarian, as a member, and as someone in neither group, who must be turned away.
-3. Try to open an object in the bucket without a signature, which must fail.
-4. Under "Administration", look at "How it is doing", set the sources' limits, and try an import
-   without changing anything.
-5. Make a backup, and restore it somewhere else: `docker compose run --rm worker backup`.
-
-To fetch books from Project Gutenberg, set `GUTENBERG_MIRROR` to
-[a mirror](https://www.gutenberg.org/MIRRORS.ALL) that allows it. Its main site doesn't want programs,
-so without a mirror, matches are only listed.
-
-### Kubernetes
-
-The chart in `chart/` runs the web server, the worker and the processor on Kubernetes 1.30 or later. It
-doesn't include PostgreSQL or ClamAV. CI publishes it after the images, as
-`oci://ghcr.io/<owner>/<repository>/app`. Each version installs the images from the same commit, which
-are for ARM only.
+Make the secrets. The second one is only for the worker, so that someone who takes over the web server
+can't delete the backups too:
 
 ```sh
 kubectl create secret generic library --from-literal=DATABASE_URL=postgres://... \
   --from-literal=OIDC_CLIENT_SECRET=... --from-literal=SECRET_KEY="$(openssl rand -base64 32)" \
   --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=...
-kubectl create secret generic library-worker --from-literal=BACKUP_BUCKET=... \
-  --from-literal=BACKUP_KEY="$(openssl rand -base64 32)" ...
-helm upgrade --install library oci://ghcr.io/<owner>/<repository>/app --values values.yaml
+kubectl create secret generic library-worker \
+  --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=... \
+  --from-literal=BACKUP_BUCKET=... --from-literal=BACKUP_ENDPOINT_URL=... \
+  --from-literal=BACKUP_ACCESS_KEY_ID=... --from-literal=BACKUP_SECRET_ACCESS_KEY=... \
+  --from-literal=BACKUP_KEY="$(openssl rand -base64 32)"
 ```
+
+**Keep a copy of `BACKUP_KEY` somewhere else.** Nobody can read the backups without it, and it isn't in
+them. `SECRET_KEY` encrypts tokens in the database. If you lose it, everyone has to sign in again.
+
+Write `values.yaml`. `chart/values.yaml` lists everything you can change, and [Settings](#settings) what can
+be under `env`:
 
 ```yaml
 existingSecret: library
@@ -144,6 +104,8 @@ env:
   PUBLIC_URL: https://library.example.com
   OIDC_ISSUER_URL: https://id.example.com
   OIDC_CLIENT_ID: library
+  S3_BUCKET: example-library
+  AWS_ENDPOINT_URL: https://s3.example.com
   # Your Gateway's addresses
   TRUSTED_PROXIES: 10.0.0.0/8
 httpRoute:
@@ -152,15 +114,48 @@ httpRoute:
   hostnames: [library.example.com]
 ```
 
-`chart/values.yaml` lists everything you can change.
+```sh
+helm upgrade --install library oci://ghcr.io/<owner>/<repository>/app --values values.yaml
+```
 
-- The processor is only isolated if the cluster's network plugin enforces `NetworkPolicy`.
+The commands below expect the release to be called `library`, as here.
+
+- The published images are for ARM only. For other nodes, build both, push them to your own registry, and
+  set `image.repository` and `image.tag`. The processor's image has the same name with `-processor` at the
+  end:
+
+  ```sh
+  docker build -t <registry>/library:<tag> .
+  docker build -t <registry>/library-processor:<tag> --target processor .
+  ```
+
+- The processor opens untrusted files, and has no secrets. It is only isolated if the cluster's network
+  plugin enforces `NetworkPolicy`.
 - Configure the Gateway to leave query strings out of its logs, because they contain searches.
 - Pods don't notice when a Secret changes. Run `kubectl rollout restart deployment`.
 - If migrations can take more than an hour, raise `startupTimeoutSeconds` and
   `MIGRATION_WAIT_TIMEOUT_SECS`.
 
-### PostgreSQL elsewhere
+To look for malware, run [ClamAV](https://docs.clamav.net/manual/Installing/Docker.html) in the cluster and
+set `CLAMD_ADDRESS`. The chart doesn't include it. In its `clamd.conf`, set `StreamMaxLength`, `MaxFileSize`
+and `MaxScanSize` above `MAX_BOOK_BYTES`, such as to `600M`, because books are larger than what it looks at
+by default.
+
+### 4. Check it
+
+1. `kubectl get pods` shows everything as ready.
+2. Sign in as a librarian, as a member, and as someone in neither group, who must be turned away.
+3. Try to open an object in the bucket without a signature, which must fail.
+4. Under "Administration", look at "How it is doing", set the sources' limits, and try an import
+   without changing anything.
+5. Make a backup, and [restore it](#back-up-and-restore) somewhere else:
+   `kubectl exec deployment/library-worker -- /server backup`.
+
+To fetch books from Project Gutenberg, set `GUTENBERG_MIRROR` to
+[a mirror](https://www.gutenberg.org/MIRRORS.ALL) that allows it. Its main site doesn't want programs,
+so without a mirror, matches are only listed.
+
+### PostgreSQL
 
 Version 15 or later, with the `unaccent` extension, which comes with it. The user needs the `CREATE`
 privilege on the database. Set `max_locks_per_transaction` to 256, because one description can touch
@@ -177,16 +172,14 @@ time limits and locks that belong to a connection.
 ## Upgrade
 
 ```sh
-cd deploy
-docker compose run --rm worker backup   # the way back
-docker compose stop worker              # lets it finish what it is doing
-# put the new digests into .env
-docker compose pull
-docker compose up -d --wait
+kubectl exec deployment/library-worker -- /server backup   # the way back
+helm upgrade library oci://ghcr.io/<owner>/<repository>/app --values values.yaml
+kubectl rollout status deployment/library
 ```
 
-`migrate` updates the database before the new version starts. If that or the new version fails, put the
-old digests back. If migrations ran, the old version needs the old database, so restore the backup too.
+The new version updates the database when it starts, while the old one still runs. If it fails, go back with
+`helm rollback library`. Each version works with the database of the next one. To go back further, or if
+something is wrong with the data, restore the backup too.
 
 This version starts with new migrations. It can't take over a database of the versions before it.
 
@@ -197,31 +190,57 @@ Each is encrypted here and read again after it was written. Backups are kept for
 one fails, or the last is more than a day old, the administration page says so and the worker logs an error
 hourly.
 
-To restore, start with an empty database, of the same release that made the backup:
+To restore, use the same release that made the backup. Stop everything, because a running worker could back
+up the empty database first:
 
 ```sh
-cd deploy
-docker compose down
-docker volume rm library_db             # only if it is lost or broken
-docker compose run --rm worker restore  # or: restore <name>
-docker compose up -d --wait
+kubectl scale deployment library library-worker --replicas=0
+kubectl wait --for=delete pod --timeout=2m \
+  -l 'app.kubernetes.io/instance=library,app.kubernetes.io/component in (web,worker)'
 ```
 
-This needs `secrets/backup_key`. It puts back files that the bucket has lost, checks each one's digest, and
+Then make an empty database, and change `DATABASE_URL` in the Secret if it has another address. This runs the
+restore in a pod like the worker's, and needs [jq](https://jqlang.org):
+
+```sh
+kubectl get deployment library-worker -o json | jq '{
+  apiVersion: "v1", kind: "Pod", metadata: {name: "library-restore"},
+  spec: (.spec.template.spec | .restartPolicy = "Never"
+    | .containers[0] |= (del(.startupProbe, .livenessProbe) | .args = ["restore"]))
+}' | kubectl create -f -                    # or: .args = ["restore", "<name>"]
+kubectl logs --follow library-restore       # once it has started
+```
+
+When it says "restored", start the library again, with as many replicas as in your `values.yaml`:
+
+```sh
+kubectl delete pod library-restore
+kubectl scale deployment library --replicas=2
+kubectl scale deployment library-worker --replicas=1
+```
+
+This needs the `BACKUP_KEY` that the backup was made with. It puts back files that the bucket has lost, checks each one's digest, and
 builds the search index. Nobody stays signed in, and reading apps have to be connected again.
 
 **Afterwards, the library stays closed to members**, and imports nothing. The output and the administration
 page say which moment it went back to. Files that were withdrawn or blocked after that moment are back, so
 withdraw them again. Then open the library on the administration page.
 
-To practise, restore into another Compose project with another `.env` and an empty bucket.
+To practise, restore into another namespace, with other Secrets, an empty database and an empty bucket.
 
 ### Leaving
 
-This writes the whole library to an empty folder that belongs to user 65532. Nothing in it needs this app:
+This writes the whole library to a new folder on a volume. Nothing in it needs this app. Make a
+`PersistentVolumeClaim` called `library-export` that is large enough for all files, and then:
 
 ```sh
-docker compose run --rm -v /srv/export:/export worker export /export
+kubectl get deployment library-worker -o json | jq '{
+  apiVersion: "v1", kind: "Pod", metadata: {name: "library-export"},
+  spec: (.spec.template.spec | .restartPolicy = "Never"
+    | .volumes += [{name: "export", persistentVolumeClaim: {claimName: "library-export"}}]
+    | .containers[0] |= (del(.startupProbe, .livenessProbe) | .args = ["export", "/export/library"]
+      | .volumeMounts += [{name: "export", mountPath: "/export"}]))
+}' | kubectl create -f -
 ```
 
 | File | |
@@ -354,8 +373,7 @@ This is a Cargo workspace. Commands such as `cargo run` and `cargo test` only co
 | --- | --- |
 | `crates/library/` | The app |
 | `crates/bibframe_diesel/` | BIBFRAME as PostgreSQL tables and Diesel models. See [its README](crates/bibframe_diesel/README.md) |
-| `deploy/` | Docker Compose for a real library |
-| `chart/` | Helm chart |
+| `chart/` | Helm chart for a real library |
 | `compose.yaml`, `dev/` | Services for development |
 
 In `crates/library/`:
@@ -439,7 +457,7 @@ variable with `_FILE` at the end.
 | `S3_ENCRYPTION` | `AES256` | `aws:kms`, or `none` if the service encrypts by itself |
 | `DOWNLOAD_LINK_SECS` | `300` | At most 300 |
 | `UPLOAD_FORM_SECS` | `3600` | |
-| `MAX_BOOK_BYTES`, `MAX_COVER_BYTES` | 512 MB, 15 MB | For larger books, also raise the limits in `deploy/clamd.conf` |
+| `MAX_BOOK_BYTES`, `MAX_COVER_BYTES` | 512 MB, 15 MB | For larger books, also raise ClamAV's limits |
 | `PROCESSOR_URL` | Unset | Where `server processor` is. Without it, the worker checks files in a process of its own |
 | `CLAMD_ADDRESS` | Unset | Such as `clamav:3310` |
 | `EPUBCHECK` | Unset | For the processor: the command to run, such as `java -jar /epubcheck.jar` |

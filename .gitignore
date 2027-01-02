@@ -1,7 +1,3 @@
 /target
 /mutants.out*
 /.env
-/deploy/.env
-/deploy/worker.env
-/deploy/secrets/
-/deploy/data/

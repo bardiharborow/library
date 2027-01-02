@@ -1,5 +1,5 @@
 # Postgres, a sign-in provider and S3-compatible buckets for local development.
-# `deploy/compose.yaml` is the one for a real library.
+# A real library runs on Kubernetes, with the chart in `chart/`.
 services:
   db:
     image: postgres:18

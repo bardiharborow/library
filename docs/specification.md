@@ -32,7 +32,7 @@ The specification uses **must** for release requirements, **should** for expecte
 | Readers | Supply OPDS Catalog 2.0 over HTTPS. Support OIDC-capable clients and an optional device credential for clients limited to HTTP Basic. |
 | Storage | Use a private, versioned S3 bucket for originals, derivatives and quarantined uploads. Browsers and readers transfer files directly to and from the bucket, using signed forms and links that the application issues after authorization. File content never streams through the application. |
 
-**Reference installation.** One self-hosted library, one OIDC issuer and multiple collections and locations. The host supplies DNS, HTTPS, an identity provider and S3 storage that browsers and readers can reach over HTTPS. Section 13 defines deployment checks.
+**Reference installation.** One self-hosted library, one OIDC issuer and multiple collections and locations. The host supplies a Kubernetes cluster, PostgreSQL, DNS, HTTPS, an identity provider and S3 storage that browsers and readers can reach over HTTPS. Section 13 defines deployment checks.
 
 **Boundaries.** This release has no loans, holds, renewals, fines, time-limited digital loans, full-text indexing of book contents, built-in reading application or public feed. Members read files in their chosen software. OPDS 1.x support is outside scope. File delivery starts with EPUB, PDF and UTF-8 plain text. Additional formats use the same storage and delivery interfaces. These format choices do not limit what can be cataloged.
 
@@ -634,7 +634,7 @@ Use [RFC 9457 problem details](https://www.rfc-editor.org/rfc/rfc9457.html) for 
 
 ### 13.1 Reference installation
 
-Supply a Docker Compose deployment with a reverse proxy, application, worker, isolated file processor and PostgreSQL. Connect it to the operator’s OIDC issuer and S3 endpoint. Provide health checks, an environment template, pinned image digests, upgrade instructions and a restore command. Avoid dependencies on a vendor control plane, remote fonts, analytics or an external search service.
+Supply a Helm chart for Kubernetes with the application, worker and isolated file processor. Connect it to the operator’s Gateway, PostgreSQL, OIDC issuer and S3 endpoint. Provide health checks, a documented values file, images pinned to the chart’s commit, upgrade instructions and a restore command. Avoid dependencies on a vendor control plane, remote fonts, analytics or an external search service.
 
 The following is illustrative configuration. Replace example origins, group IDs, source settings and secret references before starting. Credential files must be readable only by the process that needs them.
 
